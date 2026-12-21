@@ -48,6 +48,16 @@ run() {
   $dry_run || "$@"
 }
 
+# GHCR often refuses the first push to a new package ("denied" or an EOF), then accepts the same push.
+push() { # ref
+  local i
+  for i in 1 2 3; do
+    run docker push "$1" && return 0
+    [ "$i" -lt 3 ] && { echo "  push of $1 failed (try $i/3), retrying in 10s"; sleep 10; }
+  done
+  die "push of $1 failed 3 times"
+}
+
 cd "$(git rev-parse --show-toplevel)"
 
 if ! $allow_dirty && ! { git diff --quiet && git diff --cached --quiet; }; then
@@ -89,8 +99,8 @@ for entry in "${selected[@]}"; do
     --label "org.opencontainers.image.revision=$revision" \
     -t "$ref:$sha_tag" -t "$ref:$tag" \
     -f "$dockerfile" "$context"
-  run docker push "$ref:$sha_tag"
-  run docker push "$ref:$tag"
+  push "$ref:$sha_tag"
+  push "$ref:$tag"
   pushed+=("$ref:$sha_tag" "$ref:$tag")
 done
 
