@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # upstream-sync skill: keep LunabeeStudio/plane in step with upstream makeplane/plane.
 #
-#   sync.sh                     fast-forward origin master and develop to upstream, then merge develop into
-#                               lunabee on a sync/develop-<sha> branch and open a PR
+#   sync.sh                     fast-forward origin master to upstream, then merge master (upstream's releases) into
+#                               lunabee on a sync/master-<sha> branch and open a PR
 #   sync.sh --finish [--notes FILE]
 #                               after resolving merge conflicts and committing the merge on the sync branch:
 #                               push it and open the PR, appending FILE (markdown, e.g. a conflict report) to its body
@@ -22,8 +22,10 @@ trap 'rm -f "$PLANE_SYNC_COPY"' EXIT
 REPO=${PLANE_REPO:-$HOME/dev/plane}
 FORK=LunabeeStudio/plane
 UPSTREAM_URL=https://github.com/makeplane/plane.git
-FF_BRANCHES=(master develop)
-BASE=develop
+# master holds upstream's releases only (one "release: vX.Y.Z" commit each). Not preview (upstream's default branch,
+# unreleased work) nor develop (abandoned since v0.24.1): lunabee is a release plus Lunabee's changes.
+FF_BRANCHES=(master)
+BASE=master
 TARGET=lunabee
 
 die() { echo "sync.sh: $*" >&2; exit 1; }
@@ -64,7 +66,7 @@ if [ "${1:-}" = "--finish" ]; then
   notes=""
   [ "${2:-}" = "--notes" ] && notes=${3:?--notes needs a file}
   br=$(git branch --show-current)
-  case "$br" in sync/develop-*) ;; *) die "--finish must run on a sync/develop-* branch (on '$br')" ;; esac
+  case "$br" in "sync/$BASE-"*) ;; *) die "--finish must run on a sync/$BASE-* branch (on '$br')" ;; esac
   git rev-parse -q --verify MERGE_HEAD >/dev/null && die "merge still in progress; resolve and commit it first"
   git merge-base --is-ancestor "origin/$BASE" HEAD || die "HEAD does not contain origin/$BASE; merge not committed?"
   require_clean
@@ -127,7 +129,7 @@ say "$TARGET: $new commits of $BASE not merged yet"
 [ "$new" -gt 0 ] || exit 0
 
 sha=$(git rev-parse --short=12 "origin/$BASE")
-br="sync/develop-$sha"
+br="sync/$BASE-$sha"
 if git ls-remote -q --exit-code --heads origin "$br" >/dev/null; then
   echo "  $br already pushed:"
   gh pr list --repo "$FORK" --head "$br" --state all --json url,state --jq '.[] | "  \(.state) \(.url)"'
