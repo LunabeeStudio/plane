@@ -18,9 +18,22 @@ Images are built **on the dev machine** and pushed to GHCR, never built on a ser
 | `ghcr.io/lunabeestudio/plane-backend` | `apps/api` | `apps/api/Dockerfile.api` |
 | `ghcr.io/lunabeestudio/plane-proxy` | `apps/proxy` | `apps/proxy/Dockerfile.ce` |
 
-Each image gets two tags on the same build: the immutable `sha-<12-char git sha>` (for rollback) and a mutable tag,
-`latest` by default (`--tag`). Each carries the OCI labels `org.opencontainers.image.source` (the fork's URL, which
-also links the GHCR package to the repo) and `org.opencontainers.image.revision` (the commit).
+Each image gets three tags on the same build: the immutable `sha-<12-char git sha>` and `vX.Y.Z-W` (for rollback), and
+a mutable tag, `latest` by default (`--tag`). Each carries the OCI labels `org.opencontainers.image.source` (the fork's
+URL, which also links the GHCR package to the repo), `org.opencontainers.image.revision` (the commit) and
+`org.opencontainers.image.version`.
+
+## Version
+
+`.lunabee/version` holds `X.Y.Z-W`: `X.Y.Z` is upstream's release the build is made from (the newest upstream release
+tag merged into the branch), `W` is Lunabee's revision of it, from 1. `plane-backend` gets it as `APP_VERSION`
+(build arg of `apps/api/Dockerfile.api`), so the instance reports `X.Y.Z-W`: the admin page shows it, and deploy
+tooling orders builds by it (`1.5.2` < `1.5.2-1` < `1.5.2-2` < `1.5.3-rc1`).
+
+- Bump `W` in the change it versions (the PR that changes Plane), never reuse one: the script refuses a version
+  already published from another commit (a retry of the same commit is allowed).
+- After merging a new upstream release, set `X.Y.Z-1`: the script refuses an `X.Y.Z` that is not the newest upstream
+  release merged.
 
 ## Prerequisites
 
@@ -31,6 +44,8 @@ also links the GHCR package to the repo) and `org.opencontainers.image.revision`
   `/opt/homebrew/lib/docker/cli-plugins` in `cliPluginsExtraDirs` of `~/.docker/config.json`.
 - GHCR credentials: `GHCR_USER` and `GHCR_TOKEN` (a classic token with `write:packages`), from the environment or
   from `.lunabee/ghcr.env` (gitignored). Without them, the script uses an existing `docker login ghcr.io`.
+- `.lunabee/version` names the version to publish (see above), and upstream's release tags are fetched
+  (`git fetch upstream --tags`).
 - No uncommitted tracked change: the revision label would lie. `--allow-dirty` overrides this, for an emergency fix only.
 
 ## Steps
