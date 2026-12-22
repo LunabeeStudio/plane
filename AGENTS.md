@@ -57,3 +57,8 @@ Strings live in `packages/i18n/src/locales/<lang>/<namespace>.json`; `en` is the
 ## Pull requests
 
 Open PRs against `preview`. New `.py`, `.ts` and `.tsx` files need the `COPYRIGHT.txt` header (checked in CI, see `COPYRIGHT_CHECK.md`).
+
+## Lunabee fork
+
+Fork features go in the `plane.lunabee` Django app (`apps/api/plane/lunabee`, see its `README.md`), with their own
+migration chain, so syncs with upstream never meet a migration conflict in `db`.
