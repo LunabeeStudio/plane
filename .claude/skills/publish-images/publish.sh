@@ -9,6 +9,10 @@
 #   --allow-dirty    build even with uncommitted tracked changes (the image would carry a wrong revision label)
 #   --dry-run        print the docker commands without running them
 #
+# Version: .lunabee/version holds X.Y.Z-W, upstream's release X.Y.Z (the newest one merged here) and W, Lunabee's
+# revision of it, bumped for every build with changes. Every image is tagged vX.Y.Z-W, plane-backend reports it as the
+# instance version (APP_VERSION). A version is pushed once: publishing another commit under it is refused.
+#
 # Credentials: GHCR_USER and GHCR_TOKEN (a token with write:packages), from the environment or from
 # .lunabee/ghcr.env (gitignored). Without them, the script relies on an existing `docker login ghcr.io`.
 #
@@ -78,6 +82,15 @@ $dry_run || docker buildx version >/dev/null 2>&1 || die "docker-buildx is missi
 revision=$(git rev-parse HEAD)
 sha_tag="sha-$(git rev-parse --short=12 HEAD)"
 
+[ -f .lunabee/version ] || die ".lunabee/version is missing: it holds the version to publish, X.Y.Z-W"
+version=$(tr -d '[:space:]' <.lunabee/version)
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[1-9][0-9]*$ ]] || die ".lunabee/version is '$version', not X.Y.Z-W (W from 1)"
+upstream_release=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude 'v*-*' 2>/dev/null) ||
+  die "no upstream release tag in this history: git fetch upstream --tags"
+[ "${version%-*}" = "${upstream_release#v}" ] ||
+  die ".lunabee/version is $version, but the newest upstream release merged here is $upstream_release: set ${upstream_release#v}-1"
+version_tag="v$version"
+
 if [ -z "${GHCR_TOKEN:-}" ] && [ -f .lunabee/ghcr.env ]; then
   set -a; . .lunabee/ghcr.env; set +a
 fi
@@ -89,19 +102,34 @@ else
   echo "  GHCR_USER/GHCR_TOKEN not set: using the existing docker login for ghcr.io"
 fi
 
+# The only reuse of a version tag is a retry of the same commit: the tag then holds the image of its sha tag
+digest() { docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$1" 2>/dev/null; }
+if ! $dry_run; then
+  for entry in "${selected[@]}"; do
+    ref="$IMAGE_PREFIX/${entry%%|*}"
+    published=$(digest "$ref:$version_tag") || continue
+    [ "$published" = "$(digest "$ref:$sha_tag")" ] ||
+      die "$ref:$version_tag is already published from another commit: bump W in .lunabee/version"
+  done
+fi
+
 pushed=()
 for entry in "${selected[@]}"; do
   IFS='|' read -r name context dockerfile <<<"$entry"
   ref="$IMAGE_PREFIX/$name"
-  say "$name: build $platform from $dockerfile"
-  run docker build --platform "$platform" \
+  say "$name $version_tag: build $platform from $dockerfile"
+  build_args=()
+  [ "$name" = plane-backend ] && build_args=(--build-arg "APP_VERSION=$version_tag")
+  run docker build --platform "$platform" ${build_args[@]+"${build_args[@]}"} \
     --label "org.opencontainers.image.source=$SOURCE_URL" \
     --label "org.opencontainers.image.revision=$revision" \
-    -t "$ref:$sha_tag" -t "$ref:$tag" \
+    --label "org.opencontainers.image.version=$version_tag" \
+    -t "$ref:$sha_tag" -t "$ref:$version_tag" -t "$ref:$tag" \
     -f "$dockerfile" "$context"
   push "$ref:$sha_tag"
+  push "$ref:$version_tag"
   push "$ref:$tag"
-  pushed+=("$ref:$sha_tag" "$ref:$tag")
+  pushed+=("$ref:$sha_tag" "$ref:$version_tag" "$ref:$tag")
 done
 
 say "pushed"
