@@ -11,7 +11,7 @@ import Link from "next/link";
 import { ChevronDownOutline, LogOutOutline, MailsOutline, PlusCircleOutline } from "@makeplane/propel/icons";
 // plane imports
 import { Icon } from "@makeplane/propel/components/icon";
-import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@makeplane/propel/components/menu";
+import { Menu, MenuContent, MenuFooter, MenuItem, MenuSeparator, MenuTrigger } from "@makeplane/propel/components/menu";
 import { ScrollArea } from "@makeplane/propel/components/scroll-area";
 import { WorkspaceAvatar } from "@makeplane/propel/components/workspace-avatar";
 import { useTranslation } from "@plane/i18n";
@@ -26,6 +26,7 @@ import { useAppTheme } from "@/hooks/store/use-app-theme";
 import { useWorkspace } from "@/hooks/store/use-workspace";
 import { useUser, useUserProfile } from "@/hooks/store/user";
 import { useInstance } from "@/hooks/store/use-instance";
+import { useInstanceVersionLabel } from "@/hooks/use-instance-version";
 // components
 import SidebarDropdownItem from "./dropdown-item";
 
@@ -38,6 +39,7 @@ export const WorkspaceMenuRoot = observer(function WorkspaceMenuRoot(props: Work
   // store hooks
   const { toggleSidebar, toggleAnySidebarDropdown } = useAppTheme();
   const { config } = useInstance();
+  const versionLabel = useInstanceVersionLabel();
   const { signOut } = useUser();
   const { updateUserProfile } = useUserProfile();
   const { currentWorkspace: activeWorkspace, workspaces } = useWorkspace();
@@ -143,7 +145,12 @@ export const WorkspaceMenuRoot = observer(function WorkspaceMenuRoot(props: Work
             }
           />
         )}
-        <MenuContent side="bottom" align="start" data-workspace-switcher-menu>
+        <MenuContent
+          side="bottom"
+          align="start"
+          footer={versionLabel ? <MenuFooter>{versionLabel}</MenuFooter> : undefined}
+          data-workspace-switcher-menu
+        >
           {workspacesList ? (
             <ScrollArea orientation="vertical" size="sm" visibility="always">
               <div className="flex w-[312px] max-w-full flex-col items-start justify-start">
