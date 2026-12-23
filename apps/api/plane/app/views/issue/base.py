@@ -61,6 +61,7 @@ from plane.db.models import (
     WorkspaceMember,
     UserRecentVisit,
 )
+from plane.lunabee.pull_requests import github_pr_url_subquery
 from plane.utils.filters import ComplexFilterBackend, IssueFilterSet
 from plane.utils.global_paginator import paginate
 from plane.utils.grouper import (
@@ -201,6 +202,7 @@ class IssueListEndpoint(BaseAPIView):
                 "updated_by",
                 "attachment_count",
                 "link_count",
+                "github_pr_url",
                 "is_draft",
                 "archived_at",
                 "deleted_at",
@@ -466,6 +468,7 @@ class IssueViewSet(BaseViewSet):
                     "updated_by",
                     "attachment_count",
                     "link_count",
+                    "github_pr_url",
                     "is_draft",
                     "archived_at",
                     "deleted_at",
@@ -1008,6 +1011,7 @@ class IssueDetailEndpoint(BaseAPIView):
                     CycleIssue.objects.filter(issue=OuterRef("id"), deleted_at__isnull=True).values("cycle_id")[:1]
                 )
             )
+            .annotate(github_pr_url=github_pr_url_subquery())
             .annotate(
                 link_count=IssueLink.objects.filter(issue=OuterRef("id"))
                 .order_by()

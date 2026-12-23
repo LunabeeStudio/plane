@@ -16,6 +16,7 @@ import {
   CyclesOutline,
   DueDateOutline,
   EstimateOutline,
+  Github,
   LinkOutline,
   ModuleOutline,
   StartDateOutline,
@@ -33,6 +34,7 @@ import {
   PropertiesOverflowRow,
   WorkItemPropertiesList,
   WorkItemPropertyCountChip,
+  WorkItemPropertyIconChip,
 } from "@plane/blocks/work-item-properties";
 import { ISSUE_PRIORITIES } from "@plane/constants";
 import type { TIssue, IIssueDisplayProperties, TIssuePriorities } from "@plane/types";
@@ -596,8 +598,36 @@ export const IssueProperties = observer(function IssueProperties(props: IIssuePr
     });
   }
 
-  // link
-  if (isShown("link") && !!issue.link_count) {
+  // GitHub pull request: opens in one click when the work item has exactly one
+  const githubPrUrl = isShown("link") ? issue.github_pr_url : undefined;
+  if (githubPrUrl) {
+    const openGithubPr = () => window.open(githubPrUrl, "_blank", "noopener,noreferrer");
+    entries.push({
+      key: "github_pr",
+      hidePriority: getWorkItemPropertyHidePriority("github_pr"),
+      chip: (
+        <WorkItemPropertyIconChip
+          icon={Github}
+          label={t("issue.open_github_pull_request")}
+          tooltipDisabled={isMobile}
+          onFocus={handleEventPropagation}
+          onClick={(e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            openGithubPr();
+          }}
+        />
+      ),
+      menuRow: {
+        icon: <Icon icon={Github} />,
+        label: t("issue.open_github_pull_request"),
+        onSelect: openGithubPr,
+      },
+    });
+  }
+
+  // link, unless the pull request above is the only one
+  if (isShown("link") && issue.link_count > (githubPrUrl ? 1 : 0)) {
     entries.push({
       key: "link",
       hidePriority: getWorkItemPropertyHidePriority("link"),

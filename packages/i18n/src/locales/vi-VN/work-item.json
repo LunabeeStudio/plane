@@ -3,6 +3,7 @@
     "label": "{count, plural, one {mục công việc} other {mục công việc}}",
     "all": "Tất cả mục công việc",
     "edit": "Chỉnh sửa mục công việc",
+    "open_github_pull_request": "Mở pull request trên GitHub",
     "properties_overflow": {
       "trigger_aria_label": "{count, plural, one {thêm # thuộc tính} other {thêm # thuộc tính}}",
       "label_overflow_indicator": "{count, plural, one {+# nhãn} other {+# nhãn}}"

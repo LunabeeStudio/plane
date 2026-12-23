@@ -8,6 +8,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { WorkItemPropertyCountChip } from "./count-chip";
+import { WorkItemPropertyIconChip } from "./icon-chip";
 import { WorkItemPropertiesList } from "./properties-list";
 
 describe("WorkItemPropertiesList", () => {
@@ -52,6 +53,15 @@ describe("WorkItemPropertyCountChip", () => {
     render(<WorkItemPropertyCountChip icon={<svg />} count={2} label="Links" onClick={onClick} />);
     const chip = screen.getByRole("button", { name: "Links: 2" });
     await userEvent.click(chip);
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("WorkItemPropertyIconChip", () => {
+  it("is a button named by its label that reports clicks", async () => {
+    const onClick = vi.fn();
+    render(<WorkItemPropertyIconChip icon={<svg />} label="Open GitHub pull request" onClick={onClick} />);
+    await userEvent.click(screen.getByRole("button", { name: "Open GitHub pull request" }));
     expect(onClick).toHaveBeenCalledTimes(1);
   });
 });
