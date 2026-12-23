@@ -31,7 +31,7 @@ Create branch names that follow the convention `<type>/<work-item-id>-<short-des
 2. **Determine the work item ID**:
    - If the user gives one, use it
    - If they reference a Plane work item (e.g., a URL or title), extract the ID
-   - If none exists, ask the user — don't invent one
+   - If none exists, leave it out (`<type>/<short-description>`): it is optional in this fork. Don't invent one
 
 3. **Write the short description**:
    - 2–5 words in kebab-case
@@ -41,7 +41,7 @@ Create branch names that follow the convention `<type>/<work-item-id>-<short-des
 4. **Assemble and create the branch**:
 
 ```
-   git checkout -b <type>/<work-item-id-lowercased>-<short-description>
+   git checkout -b <type>/<work-item-id-lowercased>-<short-description> origin/lunabee
 ```
 
 5. **Return the branch name** to the user.

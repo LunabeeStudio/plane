@@ -1,16 +1,16 @@
 ---
 name: create-pull-request
-description: Use when creating a pull request for the current branch — gathers branch context, generates a PR description following the repo's pull_request_template.md, and creates the PR with a Plane work item ID prefix in the title.
+description: Use when creating a pull request for the current branch — gathers branch context, generates a PR description following the repo's pull_request_template.md, and creates the PR on the Lunabee fork, with a Plane work item ID prefix in the title when there is one.
 user_invocable: true
 ---
 
 # Create PR
 
-Create a pull request using the repo's PR template, a Plane work item ID as the title prefix, and a fully filled-out description based on the actual diff.
+Create a pull request using the repo's PR template, a Plane work item ID as the title prefix when there is one, and a fully filled-out description based on the actual diff.
 
 ## Workflow
 
-1. **Determine the base branch**: Default to `preview` unless the user specifies otherwise.
+1. **Determine the base branch**: Default to `lunabee` unless the user specifies otherwise. This is a fork: the PR goes to `LunabeeStudio/plane`, never to upstream `makeplane/plane`.
 
 2. **Gather context** (in parallel):
    - `git status -s` — check for uncommitted changes
@@ -22,11 +22,11 @@ Create a pull request using the repo's PR template, a Plane work item ID as the 
 
 3. **Determine work item ID**:
    - Extract from branch name if it contains an identifier (e.g., `chore/silo-1146-foo` → `SILO-1146`, `feat/web-1234-x` → `WEB-1234`)
-   - If not found in branch name, ask the user
+   - If not found in branch name, leave it out: it is optional in this fork
 
 4. **Draft the PR** using the template from step 2:
 
-   **Title**: `[WORK-ITEM-ID] <type>: <concise summary>` (under 70 chars)
+   **Title**: `[WORK-ITEM-ID] <type>: <concise summary>` (under 70 chars), without the prefix when there is no ID
    - Type reflects the change: `fix`, `feat`, `chore`, `refactor`, `docs`, `perf`, etc.
 
    **Body**: Fill in every section from the PR template based on the actual diff:
@@ -34,13 +34,13 @@ Create a pull request using the repo's PR template, a Plane work item ID as the 
    - **Type of Change** — Check the appropriate box(es): Bug fix, Feature, Improvement, Code refactoring, Performance improvements, Documentation update.
    - **Screenshots and Media** — Leave a placeholder: `<!-- Add screenshots here -->`
    - **Test Scenarios** — Suggest concrete scenarios grounded in the actual changes (e.g., "Navigate to project settings and verify the new toggle works"), not generic ones.
-   - **References** — Include the work item ID, any linked issues the user mentions, and any Sentry issue links/IDs (e.g., `SENTRY-ABC123` or Sentry URLs) referenced earlier in the conversation.
+   - **References** — Include the work item ID if there is one, any linked issues the user mentions, and any Sentry issue links/IDs (e.g., `SENTRY-ABC123` or Sentry URLs) referenced earlier in the conversation.
 
    Append a Claude Code session line at the bottom of the body.
 
 5. **Push and create** (in parallel where possible):
    - Push branch with `-u` if no upstream is set
-   - Create PR via `gh pr create` using a HEREDOC for the body
+   - Create PR via `gh pr create --repo LunabeeStudio/plane --base <base>` using a HEREDOC for the body
 
 6. **Return the PR URL** to the user.
 

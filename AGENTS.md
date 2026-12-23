@@ -64,9 +64,44 @@ Strings live in `packages/i18n/src/locales/<lang>/<namespace>.json`; `en` is the
 
 ## Pull requests
 
-Open PRs against `preview`. New `.py`, `.ts` and `.tsx` files need the `COPYRIGHT.txt` header (checked in CI, see `COPYRIGHT_CHECK.md`).
+Open PRs against `lunabee` (see "Lunabee fork"). New `.py`, `.ts` and `.tsx` files need the `COPYRIGHT.txt` header (checked in CI, see `COPYRIGHT_CHECK.md`).
 
 ## Lunabee fork
 
-Fork features go in the `plane.lunabee` Django app (`apps/api/plane/lunabee`, see its `README.md`), with their own
-migration chain, so syncs with upstream never meet a migration conflict in `db`.
+This repo is `LunabeeStudio/plane`, a fork of `makeplane/plane`. This section wins over the ones above, which come from upstream.
+
+### Pull requests
+
+- Branch from `lunabee` and open PRs against it: `gh pr create --repo LunabeeStudio/plane --base lunabee`. Always pass `--repo` to `gh`: without it, `gh` can pick the public upstream repo. `preview` is not used here
+- A work item ID in the branch name or PR title is optional
+- The upstream lint, type, API, migration, i18n and copyright workflows only run on PRs to upstream's branches, not to `lunabee`. Run the checks that match the change locally, and say in the PR what was not run
+- The hardcoded strings check compares with `origin/preview` by default. Pass the fork base: `pnpm --filter=@plane/i18n check:hardcoded --base origin/lunabee`
+- A PR that changes Plane itself bumps `W` in `.lunabee/version` (`X.Y.Z-W`, rules in the `publish-images` skill). Docs, skills and tooling changes do not
+- Use the `upstream-sync` skill to merge an upstream release, and `publish-images` to build and push the Docker images
+
+### Fork features
+
+New backend models and endpoints go in the `plane.lunabee` Django app, with their own migration chain, so syncs with upstream never meet a migration conflict in `db`. Elsewhere, put fork code in new files and keep the edits to upstream files down to wiring.
+
+- **Work item claims** (an atomic lock per work item phase): `apps/api/plane/lunabee`, see its `README.md`
+- **Live updates** (boards and work items refresh when someone else changes them):
+  - `apps/api/plane/utils/live_events.py` publishes ids, never content, to Redis (gated by `LIVE_EVENTS_ENABLED`). It is called from `bgtasks/issue_activities_task.py` and from the views that change work items or project metadata
+  - `apps/live/src/events/` is the WebSocket hub that checks access and forwards events to clients
+  - `apps/web/lib/live-events/` receives the events and updates the MobX stores. The frame contract is at the top of `client.ts` and must match `hub.ts`
+  - Tests: `test_live_events*.py` in `apps/api/plane/tests`, `apps/live/tests/events`, `apps/web/tests/live-events`
+
+## Where to find a feature
+
+"Work item" in the UI is `issue` in most of the code.
+
+- **Web app** (`apps/web`): start from the URL in `app/routes/core.ts`, which points to the page. The UI is in `components/<feature>`, state in `store/`, API calls in `services/`, store access in `hooks/store/`
+- **Admin** (`apps/admin`, instance settings) and **Space** (`apps/space`, public published boards) follow a similar layout
+- **Live server** (`apps/live/src`): collaborative editing (Hocuspocus) and live updates
+- **API** (`apps/api/plane`), by URL prefix (`urls.py`):
+  - `/api/` is `app/`, used by the web app
+  - `/api/v1/` is `api/`, the public API with an `X-API-Key`. A behaviour change often has to be made in both `app/` and `api/`
+  - `/api/public/` is `space/`, `/api/instances/` is `license/`, `/auth/` is `authentication/`
+  - Models are in `db/models/`, Celery tasks in `bgtasks/`
+- **Shared packages** (`packages/`): `editor` (rich text editor), `types`, `constants`, `utils`, `services`, `i18n`. Before styling, read `packages/tailwind-config/AGENTS.md` (canvas, surface and layer tokens)
+
+Frontend tests use Vitest: `pnpm --filter=<package> test`, e.g. `web`, `live`, `@plane/editor`.
