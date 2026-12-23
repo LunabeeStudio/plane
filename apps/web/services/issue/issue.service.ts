@@ -126,9 +126,15 @@ export class IssueService extends APIService {
       });
   }
 
-  async retrieveIssues(workspaceSlug: string, projectId: string, issueIds: string[]): Promise<TIssue[]> {
+  /** `skip_visit` leaves the project out of the user's recent visits, for reads the user did not ask for */
+  async retrieveIssues(
+    workspaceSlug: string,
+    projectId: string,
+    issueIds: string[],
+    options: { skip_visit?: boolean } = {}
+  ): Promise<TIssue[]> {
     return this.get(`/api/workspaces/${workspaceSlug}/projects/${projectId}/${this.serviceType}/list/`, {
-      params: { issues: issueIds.join(",") },
+      params: { issues: issueIds.join(","), ...options },
     })
       .then(async (response) => response?.data)
       .catch((error) => {

@@ -4,8 +4,15 @@
  * See the LICENSE file for details.
  */
 
+import { observable, runInAction } from "mobx";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { LOCAL_EDIT_RETRY_MS, decideStoreAction, hasMembershipChange } from "@/lib/live-events/apply";
+import {
+  LOCAL_EDIT_RETRY_MS,
+  MAX_FAILED_RETRIES,
+  decideStoreAction,
+  hasMembershipChange,
+  shownByPath,
+} from "@/lib/live-events/apply";
 import { LOCAL_QUIET_MS } from "@/lib/live-events/local-edits";
 import { ME, PROJECT, makeBoard, makeIssue, makeIssues, nonEmpty } from "./apply-harness";
 
@@ -214,8 +221,30 @@ describe("groups with several values", () => {
     b.server.set("t2", { label_ids });
     b.emit("t2");
     await wait(FLUSH_MS);
+    // the columns are right at once; the server's total of the board can only be read again
+    const { "All Issues": total, ...columns } = b.serverCounts();
+    expect(nonEmpty(b.counts())).toMatchObject(columns);
+    await wait(SETTLED_MS);
+    expect(nonEmpty(b.counts())).toEqual({ ...columns, "All Issues": total });
+    expect(b.server.listCalls).toHaveLength(1);
+  });
+  it("does not count a label again that the grouped answer left out", async () => {
+    const many = [...makeIssues("t", 40, { label_ids: ["b"] }), makeIssue("x99", { label_ids: ["a", "b"] })];
+    const b = await board({ issues: many, display });
+    // its card in "b" is on a page that is not loaded
+    expect(b.issueMap.getIssueById("x99")?.label_ids).toEqual(["a"]);
+    for (let i = 0; i < 4; i++) {
+      b.server.set("x99", { name: `renamed ${i}` });
+      b.emit("x99");
+      await wait(FLUSH_MS);
+      expect(b.counts()).toMatchObject({ a: 1, b: 41 });
+      await wait(SETTLED_MS);
+    }
     expect(nonEmpty(b.counts())).toEqual(b.serverCounts());
-    expect(b.server.listCalls).toHaveLength(0);
+    expect(b.server.listCalls).toHaveLength(1);
+    b.emit("t1", { kinds: ["comment"], verbs: ["created"] });
+    await wait(SETTLED_MS);
+    expect(b.server.listCalls).toHaveLength(1);
   });
   it("counts a removed label where the work item is not loaded", async () => {
     const many = [...makeIssues("t", 35, { label_ids: ["b"] }), makeIssue("x99", { label_ids: ["a", "b"] })];
@@ -223,7 +252,7 @@ describe("groups with several values", () => {
     expect(b.ids("b")).not.toContain("x99");
     b.server.set("x99", { label_ids: ["a"] });
     b.emit("x99");
-    await wait(FLUSH_MS);
+    await wait(SETTLED_MS);
     expect(b.counts()).toMatchObject({ a: 1, b: 35, "All Issues": 36 });
   });
 });
@@ -250,7 +279,7 @@ describe("swimlanes", () => {
     b.server.set("t1", { label_ids: ["a", "b"] });
     b.emit("t1");
     await wait(FLUSH_MS);
-    expect(b.counts()).toMatchObject({ todo: 3, todo_a: 3, todo_b: 1, "All Issues": 3 });
+    expect(b.counts()).toMatchObject({ todo: 3, todo_a: 3, todo_b: 1 });
   });
 });
 
@@ -320,7 +349,59 @@ describe("the refetch", () => {
     expect(b.ids("todo")).toHaveLength(31);
     b.emit("t90");
     await wait(SETTLED_MS);
-    expect(b.ids("todo")).toHaveLength(30);
+    expect(b.server.listCalls).toHaveLength(1);
+    expect(b.ids("todo")).toHaveLength(31);
+    await b.store.fetchNextIssues("ws", PROJECT, "todo");
+    expect(b.ids("todo")).toEqual(
+      b.server
+        .visible()
+        .slice(0, 60)
+        .map(({ id }) => id)
+    );
+  });
+
+  it.each([
+    [40, 30],
+    [44, 30],
+    [140, 100],
+    [14, 10],
+  ])("never drops loaded rows: %i, %i per page", async (count, perPage) => {
+    const b = await board({ issues: makeIssues("t", count) }, perPage);
+    await b.store.fetchNextIssues("ws", PROJECT, "todo");
+    expect(b.ids("todo")).toHaveLength(count);
+    b.resync();
+    await wait(SETTLED_MS);
+    expect(b.ids("todo")).toHaveLength(count);
+  });
+
+  it.each([
+    ["is in flight when it starts", 500, 3000],
+    ["starts and finishes during it", 1200, 100],
+    ["finishes after it", 1200, 3000],
+  ])("keeps a next page that %s", async (_name, startsAt, pageTime) => {
+    const b = await board({ issues: makeIssues("t", 90) });
+    const answer = b.server.service.getIssues.getMockImplementation()!;
+    b.server.service.getIssues.mockImplementation(async (slug, project, params) => {
+      const response = await answer(slug, project, params);
+      await new Promise((resolve) => setTimeout(resolve, params.groupId ? pageTime : 2000));
+      return response;
+    });
+    b.resync();
+    await wait(startsAt);
+    const page = b.store.fetchNextIssues("ws", PROJECT, "todo");
+    b.server.set("t1", { state_id: "done" });
+    let most = 0;
+    for (let i = 0; i < 150; i++) {
+      await wait(100);
+      // t1 leaves the list, nothing else does
+      expect(b.ids("todo").length).toBeGreaterThanOrEqual(most - 1);
+      most = Math.max(most, b.ids("todo").length);
+    }
+    await page;
+    expect(most).toBe(60);
+    b.emit("t1");
+    await wait(SETTLED_MS);
+    expect(b.ids("done")).toEqual(["t1"]);
   });
 
   it("is dropped when the user edits meanwhile, and tried again", async () => {
@@ -415,6 +496,190 @@ describe("the user's own edits", () => {
     answer();
     await create;
     expect(b.counts()).toMatchObject({ todo: 6, "All Issues": 6 });
+  });
+
+  it("a slow quick add is still counted after a refresh", async () => {
+    const b = await board({ issues: makeIssues("t", 5) });
+    b.server.service.createIssue.mockImplementationOnce(async (_slug, _project, data) => {
+      await new Promise((resolve) => setTimeout(resolve, 4000));
+      const issue = makeIssue("n6", { ...data, id: "n6" });
+      b.server.issues.set("n6", issue);
+      return structuredClone(issue);
+    });
+    const add = b.store.quickAddIssue("ws", PROJECT, makeIssue("temp0"));
+    await wait(100);
+    b.resync();
+    await wait(4000 + SETTLED_MS);
+    await add;
+    expect(b.ids("todo")).toHaveLength(6);
+    expect(nonEmpty(b.counts())).toEqual(b.serverCounts());
+  });
+});
+
+describe("failures and answers out of order", () => {
+  const refuse = async () => {
+    throw { error: "Bad gateway" };
+  };
+  beforeEach(() => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  it("an older answer does not replace a newer one", async () => {
+    const b = await board({ issues: makeIssues("t", 5) });
+    const answer = b.server.service.retrieveIssues.getMockImplementation()!;
+    b.server.service.retrieveIssues.mockImplementationOnce(async (...args) => {
+      const response = await answer(...args);
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      return response;
+    });
+    b.server.set("t1", { state_id: "doing" });
+    b.emit("t1");
+    await wait(FLUSH_MS);
+    b.server.set("t1", { state_id: "done" });
+    b.emit("t1");
+    await wait(SETTLED_MS);
+    expect(b.ids("done")).toEqual(["t1"]);
+    expect(b.issueMap.getIssueById("t1")?.state_id).toBe("done");
+    expect(nonEmpty(b.counts())).toEqual(b.serverCounts());
+  });
+
+  it("an item read that is older than a refresh of the list is made again", async () => {
+    const b = await board({ issues: makeIssues("t", 5) });
+    const answer = b.server.service.retrieveIssues.getMockImplementation()!;
+    b.server.service.retrieveIssues.mockImplementationOnce(async (...args) => {
+      const response = await answer(...args);
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      return response;
+    });
+    b.emit("t1");
+    await wait(FLUSH_MS);
+    // its event was missed, so there is a resync
+    b.server.set("t1", { state_id: "done" });
+    b.resync();
+    await wait(SETTLED_MS);
+    expect(b.ids("done")).toEqual(["t1"]);
+  });
+
+  it("a refresh that fails is tried again", async () => {
+    const b = await board({ issues: makeIssues("t", 5) });
+    b.server.set("t1", { state_id: "done" });
+    b.server.service.getIssues.mockImplementationOnce(refuse).mockImplementationOnce(refuse);
+    b.resync();
+    await wait(4 * SETTLED_MS);
+    expect(b.ids("done")).toEqual(["t1"]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("so is the refresh that replaces a failed item read", async () => {
+    const b = await board({ issues: makeIssues("t", 5) });
+    b.server.set("t1", { state_id: "done" });
+    b.server.service.retrieveIssues.mockImplementationOnce(refuse);
+    b.server.service.getIssues.mockImplementationOnce(refuse);
+    b.emit("t1");
+    await wait(4 * SETTLED_MS);
+    expect(b.ids("done")).toEqual(["t1"]);
+  });
+
+  it("the retries slow down, end, and stop with the applier", async () => {
+    const minute = 60_000;
+    const b = await board({ issues: makeIssues("t", 5) });
+    b.server.service.getIssues.mockClear();
+    b.server.service.getIssues.mockImplementation(refuse);
+    b.resync();
+    await wait(minute);
+    expect(b.server.service.getIssues.mock.calls.length).toBeLessThanOrEqual(6);
+    await wait(30 * minute);
+    expect(b.server.service.getIssues).toHaveBeenCalledTimes(1 + MAX_FAILED_RETRIES);
+    b.resync();
+    await wait(3000);
+    b.applier.dispose();
+    const calls = b.server.service.getIssues.mock.calls.length;
+    expect(calls).toBeGreaterThan(1 + MAX_FAILED_RETRIES);
+    await wait(30 * minute);
+    expect(b.server.service.getIssues).toHaveBeenCalledTimes(calls);
+  });
+
+  it("a resync does not wait for the end of a long retry delay", async () => {
+    const b = await board({ issues: makeIssues("t", 5) });
+    const answer = b.server.service.getIssues.getMockImplementation()!;
+    b.server.service.getIssues.mockImplementation(refuse);
+    b.resync();
+    await wait(60_000);
+    b.server.service.getIssues.mockImplementation(answer);
+    b.server.set("t1", { state_id: "done" });
+    b.resync();
+    await wait(1500);
+    expect(b.ids("done")).toEqual(["t1"]);
+  });
+});
+
+it("a card moves although the issue map has its new order already", async () => {
+  const b = await board({ issues: makeIssues("t", 5) });
+  b.server.set("t1", { sort_order: 99 });
+  // what an open peek does
+  b.issueMap.addIssue([structuredClone(b.server.issues.get("t1")!)]);
+  b.emit("t1");
+  await wait(FLUSH_MS);
+  expect(b.ids("todo")).toEqual(["t2", "t3", "t4", "t5", "t1"]);
+});
+
+describe("a list that cannot be patched", () => {
+  it("is refreshed at most once per interval, without reading the work items", async () => {
+    const b = await board({ issues: makeIssues("t", 5), route: { archived: true } });
+    for (let i = 0; i < 60; i++) {
+      b.emit("t1");
+      await wait(1000);
+    }
+    expect(b.server.listCalls.length).toBeGreaterThanOrEqual(10);
+    expect(b.server.listCalls.length).toBeLessThanOrEqual(13);
+    expect(b.server.retrieveCalls).toHaveLength(0);
+  });
+  it("still reads the work items an open detail may show", async () => {
+    const b = await board({ issues: makeIssues("t", 5), route: { archived: true } });
+    Object.assign(b.deps, { getPageIssueId: () => "t3" });
+    b.emit(["t1", "unknown"]);
+    await wait(FLUSH_MS);
+    expect(b.server.retrieveCalls).toEqual([["t1"]]);
+  });
+});
+
+describe("a page without a list", () => {
+  it("reads neither work items nor lists, but the definitions", async () => {
+    const b = await board({ issues: makeIssues("t", 5), route: { shows: "definitions" } });
+    const refreshProjectMetadata = vi.fn(async () => {});
+    Object.assign(b.deps, { refreshProjectMetadata });
+    b.emit("t1");
+    b.resync();
+    await wait(SETTLED_MS);
+    expect(b.server.retrieveCalls).toHaveLength(0);
+    expect(b.server.listCalls).toHaveLength(0);
+    expect(refreshProjectMetadata).toHaveBeenCalledTimes(1);
+  });
+  it("without definitions either, reads them once the user leaves it", async () => {
+    const b = await board({ issues: makeIssues("t", 5) });
+    const refreshProjectMetadata = vi.fn(async () => {});
+    const shows = observable.box("nothing");
+    Object.assign(b.deps, { refreshProjectMetadata, getRoute: () => ({ shows: shows.get() }) });
+    b.resync();
+    await wait(SETTLED_MS);
+    b.resync();
+    await wait(SETTLED_MS);
+    expect(refreshProjectMetadata).not.toHaveBeenCalled();
+    runInAction(() => shows.set("list"));
+    expect(refreshProjectMetadata).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    ["/ws/projects/p/issues/", "list"],
+    ["/ws/projects/p/cycles/c", "list"],
+    ["/ws/projects/p/archives/issues", "list"],
+    ["/ws/projects/p/cycles/", "definitions"],
+    ["/ws/projects/p/archives/modules/", "definitions"],
+    ["/ws/projects/p/issues/i", "definitions"],
+    ["/ws/browse/P-1/", "definitions"],
+    ["/ws/projects/p/pages/", "nothing"],
+    ["/ws/projects/p/pages/x", "nothing"],
+  ])("%s shows: %s", (path, shown) => {
+    expect(shownByPath(path)).toBe(shown);
   });
 });
 
@@ -533,4 +798,11 @@ describe("decisions", () => {
     expect(hasMembershipChange(["comment:created", "link:created"])).toBe(false);
     expect(hasMembershipChange(["comment:created", "module:created"])).toBe(true);
   });
+});
+
+it("a live read is not a visit of the project", async () => {
+  const b = await board({ issues: makeIssues("t", 2) });
+  b.emit("t1");
+  await wait(FLUSH_MS);
+  expect(b.server.service.retrieveIssues).toHaveBeenCalledWith("ws", PROJECT, ["t1"], { skip_visit: true });
 });

@@ -16,6 +16,8 @@ import { REVERSE_RELATIONS } from "@plane/constants";
 import { IssueRelationService } from "@/services/issue";
 // types
 import type { IIssueDetail } from "./root.store";
+// live updates
+import { readSettled, startRead } from "@/lib/live-events/guarded-read";
 export interface IIssueRelationStoreActions {
   // actions
   fetchRelations: (workspaceSlug: string, projectId: string, issueId: string) => Promise<TIssueRelation>;
@@ -111,14 +113,22 @@ export class IssueRelationStore implements IIssueRelationStore {
 
   // actions
   fetchRelations = async (workspaceSlug: string, projectId: string, issueId: string) => {
-    const response = await this.issueRelationService.listIssueRelations(workspaceSlug, projectId, issueId);
+    let related = startRead();
+    const response = await readSettled(
+      () => {
+        related = startRead();
+        return this.issueRelationService.listIssueRelations(workspaceSlug, projectId, issueId);
+      },
+      () => this.relationMap[issueId]
+    );
 
     runInAction(() => {
       Object.keys(response).forEach((key) => {
         const relation_key = key as TIssueRelationTypes;
         const relation_issues = response[relation_key];
         const issues = relation_issues.flat().map((issue) => issue);
-        if (issues && issues.length > 0) this.rootIssueDetailStore.rootIssueStore.issues.addIssue(issues);
+        if (issues && issues.length > 0)
+          this.rootIssueDetailStore.rootIssueStore.issues.addIssue(related.fresh(issues));
         set(
           this.relationMap,
           [issueId, relation_key],

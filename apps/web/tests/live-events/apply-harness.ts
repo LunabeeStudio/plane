@@ -10,6 +10,8 @@ import { LiveWorkItemsApplier } from "@/lib/live-events/apply";
 import type { ILiveApplierDeps, TLiveRoute } from "@/lib/live-events/apply";
 import type { TLiveItem } from "@/lib/live-events/client";
 import { compileFilter } from "@/lib/live-events/filter-match";
+import { trackIssueService } from "@/lib/live-events/tracked-services";
+import type { IssueService } from "@/services/issue";
 import { IssueStore } from "@/store/issue/issue.store";
 import { ProjectIssues } from "@/store/issue/project";
 
@@ -52,6 +54,50 @@ export const makeIssue = (id: string, data: Partial<TIssue> = {}): TIssue =>
     updated_at: "2026-01-01T00:00:00Z",
     ...data,
   }) as TIssue;
+
+const LIST_FIELDS = ["label_ids", "assignee_ids", "module_ids"] as const;
+const hasListValues = (groupBy?: string | null) =>
+  !!groupBy && LIST_FIELDS.some((field) => field === GROUP_FIELDS[groupBy]);
+
+/**
+ * The total of a grouped answer. With groups by several values the API counts the distinct pairs of a work item and
+ * its position in a group, which is neither the number of work items nor of cards.
+ */
+const countBoard = (issues: TIssue[], { group_by: groupBy, sub_group_by: subGroupBy }: TDisplay): number => {
+  if (!groupBy || !(hasListValues(groupBy) || hasListValues(subGroupBy))) return issues.length;
+  const sizes = new Map<string, number>();
+  const pairs = new Set<string>();
+  for (const issue of issues)
+    for (const group of groupsOf(issue, groupBy))
+      for (const lane of subGroupBy ? groupsOf(issue, subGroupBy) : [""]) {
+        const position = (sizes.get(`${group}_${lane}`) ?? 0) + 1;
+        sizes.set(`${group}_${lane}`, position);
+        pairs.add(`${issue.id} ${position}`);
+      }
+  return pairs.size;
+};
+
+/** The API sets the property a grouped answer is grouped by to the groups whose loaded page holds the work item. */
+const truncate = (results: Record<string, unknown>, groupBy: string, subGroupBy?: string | null) => {
+  type TLane = { results: TIssue[] | Record<string, TLane> };
+  const cards: { issue: TIssue; group: string; lane?: string }[] = [];
+  for (const [group, { results: inGroup }] of Object.entries(results as Record<string, TLane>)) {
+    if (Array.isArray(inGroup)) inGroup.forEach((issue) => cards.push({ issue, group }));
+    else
+      for (const [lane, { results: inLane }] of Object.entries(inGroup))
+        (inLane as TIssue[]).forEach((issue) => cards.push({ issue, group, lane }));
+  }
+  for (const [by, key] of [
+    [groupBy, "group"],
+    [subGroupBy, "lane"],
+  ] as const) {
+    if (!by || !hasListValues(by)) continue;
+    const seen = new Map<string, Set<string>>();
+    for (const card of cards) seen.set(card.issue.id, (seen.get(card.issue.id) ?? new Set()).add(card[key]!));
+    for (const { issue } of cards)
+      Object.assign(issue, { [GROUP_FIELDS[by]]: [...seen.get(issue.id)!].filter((group) => group !== "None") });
+  }
+};
 
 /** `count` work items p1..pN in a state */
 export const makeIssues = (prefix: string, count: number, data: Partial<TIssue> = {}): TIssue[] =>
@@ -97,7 +143,7 @@ export class FakeServer {
     const { per_page: size, page } = params;
     const visible = this.visible();
     const slice = (issues: TIssue[]) => structuredClone(issues.slice(page * size, (page + 1) * size));
-    const base = { prev_cursor: "", next_cursor: "", total_count: visible.length };
+    const base = { prev_cursor: "", next_cursor: "", total_count: countBoard(visible, this.display) };
     const flat = (issues: TIssue[]) =>
       ({
         ...base,
@@ -131,6 +177,7 @@ export class FakeServer {
       }
       results[group] = { results: lanes, total_results: inGroup.length };
     }
+    truncate(results, groupBy, subGroupBy);
     return { ...base, next_page_results: false, results } as unknown as TIssuesResponse;
   }
 
@@ -141,15 +188,17 @@ export class FakeServer {
       if (this.gates) await new Promise<void>((resolve) => this.gates!.push(resolve));
       return response;
     }),
-    retrieveIssues: vi.fn(async (_slug: string, _projectId: string, ids: string[]) => {
-      this.retrieveCalls.push(ids);
-      return structuredClone(
-        ids.flatMap((id) => {
-          const issue = this.issues.get(id);
-          return issue && !issue.archived_at ? [issue] : [];
-        })
-      );
-    }),
+    retrieveIssues: vi.fn(
+      async (_slug: string, _projectId: string, ids: string[], _options?: { skip_visit?: boolean }) => {
+        this.retrieveCalls.push(ids);
+        return structuredClone(
+          ids.flatMap((id) => {
+            const issue = this.issues.get(id);
+            return issue && !issue.archived_at ? [issue] : [];
+          })
+        );
+      }
+    ),
     patchIssue: vi.fn(async (_slug: string, _projectId: string, id: string, data: Partial<TIssue>) => {
       this.set(id, data);
     }),
@@ -207,7 +256,8 @@ export const makeBoard = (options: TStoreOptions = {}) => {
   };
   type TArgs = ConstructorParameters<typeof ProjectIssues>;
   const store = new ProjectIssues(rootIssueStore as unknown as TArgs[0], filterStore as unknown as TArgs[1]);
-  Object.assign(store, { issueService: server.service });
+  // tracked like the store's own service
+  Object.assign(store, { issueService: trackIssueService({ ...server.service } as unknown as IssueService) });
 
   const issueDetail = { peekIssue: undefined as unknown, setPeekIssue: () => {}, fetchIssue: async () => {} };
   const deps = {
@@ -264,7 +314,7 @@ export const makeBoard = (options: TStoreOptions = {}) => {
 
 const countOnServer = (server: FakeServer, display: TDisplay): Record<string, number> => {
   const visible = server.visible();
-  const counts: Record<string, number> = { "All Issues": visible.length };
+  const counts: Record<string, number> = { "All Issues": countBoard(visible, display) };
   const bump = (key: string) => (counts[key] = (counts[key] ?? 0) + 1);
   for (const issue of visible) {
     if (!display.group_by) continue;

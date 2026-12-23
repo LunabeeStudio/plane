@@ -99,6 +99,26 @@ describe("with live updates", () => {
     expect(localEdits.anyInFlight()).toBe(false);
   });
 
+  it("a failure does not touch the other fields that waited: they are sent", async () => {
+    const edits = [
+      edit({ target_date: "not a date" }),
+      edit({ priority: "high" }),
+      edit({ target_date: "2026-01-02", state_id: "done" }),
+    ];
+    requests[0].reject(new Error("refused"));
+    await tick();
+    expect(requests[1].data).toEqual({ priority: "high", state_id: "done" });
+    expect(board.issueMap.getIssueById("t1")).toMatchObject({ priority: "high", state_id: "done" });
+    expect(board.issueMap.getIssueById("t1")?.target_date).toBeUndefined();
+    // the last one is partly sent, so it is still in flight
+    expect(edits.map(({ done }) => done)).toEqual([true, false, false]);
+    requests[1].resolve();
+    await tick();
+    expect(edits.map(({ error }) => error)).toEqual([new Error("refused"), undefined, new Error("refused")]);
+    expect(board.ids("done")).toEqual(["t1"]);
+    expect(localEdits.anyInFlight()).toBe(false);
+  });
+
   it("a failure after a success keeps the success", async () => {
     edit({ state_id: "doing" });
     edit({ state_id: "done" });

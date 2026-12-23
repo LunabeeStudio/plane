@@ -4,11 +4,13 @@
  * See the LICENSE file for details.
  */
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { observer } from "mobx-react";
 // plane imports
 import type { EditorRefApi } from "@plane/editor";
 import type { TIssueComment, TCommentsOperations } from "@plane/types";
+// live updates
+import { unsavedInput } from "@/lib/live-events/unsaved-input";
 // local imports
 import { CommentQuickActions } from "../quick-actions";
 import { CommentCardDisplay } from "./display";
@@ -40,6 +42,13 @@ export const CommentCard = observer(function CommentCard(props: TCommentCard) {
   } = props;
   // states
   const [isEditing, setIsEditing] = useState(false);
+  // a live update keeps the comment while it is being edited
+  const commentId = comment?.id;
+  useEffect(() => {
+    if (!isEditing || !commentId) return;
+    unsavedInput.hold(commentId, "comment_html");
+    return () => unsavedInput.release(commentId, "comment_html");
+  }, [isEditing, commentId]);
   // refs
   const readOnlyEditorRef = useRef<EditorRefApi>(null);
   // derived values

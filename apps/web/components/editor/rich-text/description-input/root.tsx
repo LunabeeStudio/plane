@@ -18,6 +18,9 @@ import { RichTextEditor } from "@/components/editor/rich-text";
 // hooks
 import { useEditorAsset } from "@/hooks/store/use-editor-asset";
 import { useWorkspace } from "@/hooks/store/use-workspace";
+// live updates
+import { isLiveInUse } from "@/lib/live-events/issue-sync-queue";
+import { unsavedInput } from "@/lib/live-events/unsaved-input";
 // plane web services
 import { WorkspaceService } from "@/services/workspace.service";
 // local imports
@@ -31,6 +34,8 @@ type TFormData = {
   description_json?: object;
   isMigrationUpdate: boolean;
 };
+
+const normalizeDescription = (html: string | undefined) => (html?.trim() === "" ? "<p></p>" : (html ?? "<p></p>"));
 
 type Props = {
   /**
@@ -131,7 +136,14 @@ export const DescriptionInput = observer(function DescriptionInput(props: Props)
   // ref to track if there are unsaved changes
   const hasUnsavedChanges = useRef(false);
   // ref to track last saved content (to skip onChange when content hasn't actually changed)
-  const lastSavedContent = useRef(initialValue?.trim() === "" ? "<p></p>" : (initialValue ?? "<p></p>"));
+  const lastSavedContent = useRef(normalizeDescription(initialValue));
+  // live updates: the text the editor shows, how often the user changed it, and a remote text that waits for a blur
+  const shownContent = useRef(lastSavedContent.current);
+  const editCount = useRef(0);
+  const waitingContent = useRef<string | undefined>(undefined);
+  const [settledSave, setSettledSave] = useState<{ edit: number; html: string }>();
+  const localEditorRef = useRef<EditorRefApi>(null);
+  const descriptionEditorRef = editorRef ?? localEditorRef;
   // store hooks
   const { getWorkspaceBySlug } = useWorkspace();
   const { uploadEditorAsset, duplicateEditorAsset } = useEditorAsset();
@@ -151,6 +163,7 @@ export const DescriptionInput = observer(function DescriptionInput(props: Props)
   // submit handler
   const handleDescriptionFormSubmit = useCallback(
     async (formData: TFormData) => {
+      const edit = editCount.current;
       await onSubmit(
         {
           description_html: formData.description_html,
@@ -160,6 +173,7 @@ export const DescriptionInput = observer(function DescriptionInput(props: Props)
       );
       // Update lastSavedContent after successful save
       lastSavedContent.current = formData.description_html;
+      setSettledSave({ edit, html: formData.description_html });
     },
     [onSubmit]
   );
@@ -167,7 +181,7 @@ export const DescriptionInput = observer(function DescriptionInput(props: Props)
   // reset form values
   useEffect(() => {
     if (!entityId) return;
-    const normalizedValue = initialValue?.trim() === "" ? "<p></p>" : (initialValue ?? "<p></p>");
+    const normalizedValue = normalizeDescription(initialValue);
     // Update last saved content when entity/initialValue changes
     lastSavedContent.current = normalizedValue;
     reset({
@@ -183,6 +197,43 @@ export const DescriptionInput = observer(function DescriptionInput(props: Props)
     // Reset unsaved changes flag when form is reset
     hasUnsavedChanges.current = false;
   }, [entityId, initialValue, reset]);
+
+  // Live updates leave the description alone from the first change until it is saved. After a failed save (the store
+  // is back to the previous text) the editor still shows the user's text, so it stays protected.
+  useEffect(() => {
+    if (!settledSave || settledSave.edit !== editCount.current) return;
+    if (normalizeDescription(initialValue) === normalizeDescription(settledSave.html))
+      unsavedInput.release(entityId, "description_html");
+    // only when a save settles
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settledSave]);
+  useEffect(() => () => unsavedInput.release(entityId, "description_html"), [entityId]);
+
+  // The editor reads `initialValue` once, so a description changed elsewhere is put in it here. Not while the user
+  // is in the editor (it would move the cursor, or interrupt an upload): it is shown when they leave it.
+  const showWaitingContent = useCallback(() => {
+    const html = waitingContent.current;
+    if (html === undefined || !descriptionEditorRef.current?.isEditorReadyToDiscard()) return;
+    if (document.getElementById(`editor-container-${entityId}`)?.contains(document.activeElement)) return;
+    waitingContent.current = undefined;
+    shownContent.current = html;
+    descriptionEditorRef.current.setEditorValue(html);
+  }, [descriptionEditorRef, entityId]);
+
+  useEffect(() => {
+    const html = normalizeDescription(initialValue);
+    if (!descriptionEditorRef.current) shownContent.current = html; // the editor starts with it
+    if (!isLiveInUse() || unsavedInput.isHeld(entityId, "description_html")) return;
+    waitingContent.current = html === shownContent.current ? undefined : html;
+    showWaitingContent();
+  }, [descriptionEditorRef, entityId, initialValue, showWaitingContent]);
+
+  useEffect(() => {
+    // after the focus has moved
+    const onFocusOut = () => setTimeout(showWaitingContent, 0);
+    document.addEventListener("focusout", onFocusOut);
+    return () => document.removeEventListener("focusout", onFocusOut);
+  }, [showWaitingContent]);
 
   // ADDING handleDescriptionFormSubmit TO DEPENDENCY ARRAY PRODUCES ADVERSE EFFECTS
   // TODO: Verify the exhaustive-deps warning
@@ -232,7 +283,7 @@ export const DescriptionInput = observer(function DescriptionInput(props: Props)
         <RichTextEditor
           key={entityId}
           editable={!disabled}
-          ref={editorRef}
+          ref={descriptionEditorRef}
           id={entityId}
           issueSequenceId={issueSequenceId}
           disabledExtensions={disabledExtensions}
@@ -243,7 +294,11 @@ export const DescriptionInput = observer(function DescriptionInput(props: Props)
           projectId={projectId}
           dragDropEnabled
           onChange={(description_json, description_html, options) => {
+            shownContent.current = description_html;
             if (description_html === lastSavedContent.current) return;
+            unsavedInput.hold(entityId, "description_html");
+            editCount.current += 1;
+            waitingContent.current = undefined;
             setIsSubmitting("submitting");
             onChange(description_html);
             setValue("isMigrationUpdate", !!options?.isMigrationUpdate);

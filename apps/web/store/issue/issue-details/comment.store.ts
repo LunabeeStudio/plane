@@ -4,12 +4,16 @@
  * See the LICENSE file for details.
  */
 
-import { pull, concat, update, uniq, set } from "lodash-es";
+import { pull, concat, update, uniq, set, sortBy } from "lodash-es";
 import { action, makeObservable, observable, runInAction } from "mobx";
 // Plane Imports
 import type { TIssueComment, TIssueCommentMap, TIssueCommentIdMap, TIssueServiceType } from "@plane/types";
 // services
 import { IssueCommentService } from "@/services/issue";
+// live updates
+import { startRead } from "@/lib/live-events/guarded-read";
+import { localEdits } from "@/lib/live-events/local-edits";
+import { unsavedInput } from "@/lib/live-events/unsaved-input";
 // types
 import type { IIssueDetail } from "./root.store";
 
@@ -43,6 +47,8 @@ export interface IIssueCommentStore extends IIssueCommentStoreActions {
   loader: TCommentLoader;
   comments: TIssueCommentIdMap;
   commentMap: TIssueCommentMap;
+  /** reads the whole list again and replaces the shown one in one step */
+  refetchComments: (workspaceSlug: string, projectId: string, issueId: string) => Promise<void>;
   // helper methods
   getCommentsByIssueId: (issueId: string) => string[] | undefined;
   getCommentById: (activityId: string) => TIssueComment | undefined;
@@ -122,6 +128,33 @@ export class IssueCommentStore implements IIssueCommentStore {
     return comments;
   };
 
+  refetchComments = async (workspaceSlug: string, projectId: string, issueId: string) => {
+    const read = startRead();
+    const idsBefore = new Set(this.getCommentsByIssueId(issueId));
+    const comments = await this.issueCommentService.getIssueComments(workspaceSlug, projectId, issueId, {});
+
+    runInAction(() => {
+      const currentIds = this.getCommentsByIssueId(issueId) ?? [];
+      const fetchedIds = new Set(comments.map((comment) => comment.id));
+      // without the comments the user deleted since the read started
+      const fetched = comments.filter(({ id }) => currentIds.includes(id) || !idsBefore.has(id));
+      // with the ones the user posted since then, and the one being edited even if it was deleted elsewhere
+      const kept = currentIds.filter(
+        (id) => !fetchedIds.has(id) && (!idsBefore.has(id) || unsavedInput.keepsRemoved(id))
+      );
+      fetched.forEach((comment) => {
+        if (this.commentMap[comment.id] && read.isStale(comment.id)) return;
+        this.rootIssueDetail.commentReaction.applyCommentReactions(comment.id, comment.comment_reactions || []);
+        set(this.commentMap, comment.id, comment);
+      });
+      set(
+        this.comments,
+        issueId,
+        sortBy([...fetched.map(({ id }) => id), ...kept], (id) => new Date(this.commentMap[id]?.created_at).getTime())
+      );
+    });
+  };
+
   createComment = async (workspaceSlug: string, projectId: string, issueId: string, data: Partial<TIssueComment>) => {
     const response = await this.issueCommentService.createIssueComment(workspaceSlug, projectId, issueId, data);
 
@@ -150,12 +183,9 @@ export class IssueCommentStore implements IIssueCommentStore {
         });
       });
 
-      const response = await this.issueCommentService.patchIssueComment(
-        workspaceSlug,
-        projectId,
-        issueId,
+      const response = await localEdits.during(
         commentId,
-        data
+        this.issueCommentService.patchIssueComment(workspaceSlug, projectId, issueId, commentId, data)
       );
 
       runInAction(() => {

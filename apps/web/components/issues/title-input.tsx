@@ -13,6 +13,7 @@ import type { TNameDescriptionLoader } from "@plane/types";
 // types
 import { cn } from "@plane/utils";
 import useDebounce from "@/hooks/use-debounce";
+import { unsavedInput } from "@/lib/live-events/unsaved-input";
 import type { TIssueOperations } from "./issue-detail";
 // hooks
 
@@ -56,12 +57,23 @@ export const IssueTitleInput = observer(function IssueTitleInput(props: IssueTit
 
   useEffect(() => {
     if (value) {
+      // the saved title came back without its outer spaces: keep the one before the next word being typed
+      const isTyping = document.querySelector("#title-input")?.matches(":focus");
+      if (isTyping && value !== currentTitleRef.current && value === currentTitleRef.current.trim()) return;
       setTitle(value);
       currentTitleRef.current = value;
       // Reset unsaved changes flag when value is set from props
       hasUnsavedChanges.current = false;
     }
   }, [value]);
+
+  // live updates leave the title alone until it is saved
+  const isUnsaved = title.trim() !== (value ?? "").trim();
+  useEffect(() => {
+    if (!isUnsaved) return;
+    unsavedInput.hold(issueId, "name");
+    return () => unsavedInput.release(issueId, "name");
+  }, [isUnsaved, issueId]);
 
   useEffect(() => {
     const textarea = document.querySelector("#title-input");

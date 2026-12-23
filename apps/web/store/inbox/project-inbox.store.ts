@@ -5,6 +5,8 @@
  */
 
 import { uniq, update, isEmpty, omit, set } from "lodash-es";
+// live updates
+import { unsavedInput } from "@/lib/live-events/unsaved-input";
 import { action, computed, makeObservable, observable, runInAction } from "mobx";
 import { computedFn } from "mobx-utils";
 import type { EPastDurationFilters } from "@plane/constants";
@@ -249,7 +251,7 @@ export class ProjectInboxStore implements IProjectInboxStore {
             ...inbox,
             issue: {
               ...existingInboxIssueDetail.issue,
-              ...inbox.issue,
+              ...unsavedInput.protect(inbox.issue.id, existingInboxIssueDetail.issue, inbox.issue),
             },
           });
         else

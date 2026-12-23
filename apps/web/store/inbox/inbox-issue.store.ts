@@ -5,6 +5,8 @@
  */
 
 import { clone, set } from "lodash-es";
+// live updates
+import { localEdits } from "@/lib/live-events/local-edits";
 import { makeObservable, observable, runInAction, action } from "mobx";
 import type {
   TInboxIssue,
@@ -106,9 +108,12 @@ export class InboxIssueStore implements IInboxIssueStore {
     try {
       if (!this.issue.id) return;
 
-      const inboxIssue = await this.inboxIssueService.update(this.workspaceSlug, this.projectId, this.issue.id, {
-        status: status,
-      });
+      const inboxIssue = await localEdits.during(
+        this.issue.id,
+        this.inboxIssueService.update(this.workspaceSlug, this.projectId, this.issue.id, {
+          status: status,
+        })
+      );
       runInAction(() => {
         set(this, "status", inboxIssue?.status);
 
@@ -153,10 +158,13 @@ export class InboxIssueStore implements IInboxIssueStore {
     const wasPending = this.status === EInboxIssueStatus.PENDING;
     try {
       if (!this.issue.id) return;
-      const inboxIssue = await this.inboxIssueService.update(this.workspaceSlug, this.projectId, this.issue.id, {
-        status: inboxStatus,
-        duplicate_to: issueId,
-      });
+      const inboxIssue = await localEdits.during(
+        this.issue.id,
+        this.inboxIssueService.update(this.workspaceSlug, this.projectId, this.issue.id, {
+          status: inboxStatus,
+          duplicate_to: issueId,
+        })
+      );
       runInAction(() => {
         set(this, "status", inboxIssue?.status);
         set(this, "duplicate_to", inboxIssue?.duplicate_to);
@@ -189,10 +197,13 @@ export class InboxIssueStore implements IInboxIssueStore {
     const previousStatus = this.status;
     try {
       if (!this.issue.id) return;
-      const inboxIssue = await this.inboxIssueService.update(this.workspaceSlug, this.projectId, this.issue.id, {
-        status: inboxStatus,
-        snoozed_till: date ? (renderFormattedPayloadDate(date) ?? null) : null,
-      });
+      const inboxIssue = await localEdits.during(
+        this.issue.id,
+        this.inboxIssueService.update(this.workspaceSlug, this.projectId, this.issue.id, {
+          status: inboxStatus,
+          snoozed_till: date ? (renderFormattedPayloadDate(date) ?? null) : null,
+        })
+      );
       runInAction(() => {
         set(this, "status", inboxIssue?.status);
         set(this, "snoozed_till", inboxIssue?.snoozed_till);
@@ -225,7 +236,10 @@ export class InboxIssueStore implements IInboxIssueStore {
         const issueKey = key as keyof TIssue;
         set(this.issue, issueKey, issue[issueKey]);
       });
-      await this.inboxIssueService.updateIssue(this.workspaceSlug, this.projectId, this.issue.id, issue);
+      await localEdits.during(
+        this.issue.id,
+        this.inboxIssueService.updateIssue(this.workspaceSlug, this.projectId, this.issue.id, issue)
+      );
       // fetching activity
       this.fetchIssueActivity();
     } catch {
@@ -244,7 +258,10 @@ export class InboxIssueStore implements IInboxIssueStore {
         const issueKey = key as keyof TIssue;
         set(this.issue, issueKey, issue[issueKey]);
       });
-      await this.issueService.patchIssue(this.workspaceSlug, this.projectId, this.issue.id, issue);
+      await localEdits.during(
+        this.issue.id,
+        this.issueService.patchIssue(this.workspaceSlug, this.projectId, this.issue.id, issue)
+      );
       if (issue.cycle_id) {
         await this.store.issue.issueDetail.addIssueToCycle(this.workspaceSlug, this.projectId, issue.cycle_id, [
           this.issue.id,

@@ -18,6 +18,7 @@ import { setToast } from "@plane/blocks/toast";
 // store
 import type { RootStore } from "@/store/root.store";
 // local imports
+import { shownByPath } from "./apply";
 import type { ILiveApplierDeps, TLiveRoute } from "./apply";
 import { refreshCycleAndModuleDefinitions, refreshEstimateDefinitions } from "./metadata";
 
@@ -39,7 +40,13 @@ export const buildApplierDeps = (root: RootStore, params: TApplierDepsParams): I
   return {
     workspaceSlug,
     projectId,
-    getRoute: params.getRoute,
+    getRoute: () => {
+      const route = params.getRoute();
+      if (params.workspace) return route;
+      // the path is not observable: the router store changes with it, for what waits for another page
+      const { query } = root.router;
+      return { ...route, shows: query ? shownByPath(window.location.pathname) : undefined };
+    },
     getCurrentUserId: params.getCurrentUserId,
     getPageIssueId: params.getPageIssueId,
     workspace: params.workspace,

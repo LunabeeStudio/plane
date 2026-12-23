@@ -14,10 +14,10 @@
  *
  * The board is still updated at once (optimistically) by the caller; only the server writes are serialized.
  *
- * On a failed request the work item goes back to its last confirmed server state, for every field of the
- * failed payload and of the merged payload that was waiting behind it (that one is not sent). The rollback
- * runs once, here, not in every caller: a caller's own "before" may be an optimistic state that never
- * reached the server. Every waiting caller then gets the error.
+ * On a failed request the fields it carried go back to their last confirmed server state. The rollback runs
+ * once, here, not in every caller: a caller's own "before" may be an optimistic state that never reached the
+ * server. A later edit of one of these fields that was still waiting is rolled back with them, and its caller
+ * gets the error as well; the other waiting fields are sent as usual.
  *
  * The queue is used only while live updates are in use (see shouldQueue). Without them every edit sends its own
  * PATCH at once and reverts itself, as it did before live updates existed.
@@ -26,13 +26,21 @@
 import type { TIssue } from "@plane/types";
 import { getLiveEventsClient } from "./client";
 
-type TWaiter = { resolve: () => void; reject: (error: unknown) => void };
+type TWaiter = {
+  keys: string[];
+  resolve: () => void;
+  reject: (error: unknown) => void;
+  /** a part of the edit was rolled back, the rest is still to be sent */
+  failure?: { error: unknown };
+};
+
+type TPending = { data: Partial<TIssue>; waiters: TWaiter[] };
 
 type TEntry = {
   /** the last state the server confirmed (or held before the first edit of this run) */
   confirmed: Partial<TIssue>;
   /** fields not yet sent, merged; undefined when nothing waits */
-  pending: { data: Partial<TIssue>; waiters: TWaiter[] } | undefined;
+  pending: TPending | undefined;
   running: boolean;
   send: (payload: Partial<TIssue>) => Promise<unknown>;
   rollback: (revert: Partial<TIssue>) => void;
@@ -47,7 +55,7 @@ const direct = new Map<string, number>();
  * connection is being opened it is not known yet whether the deployment has live updates, so that is a "no",
  * like nothing subscribed, live updates disabled, and offline.
  */
-const isLiveInUse = () => {
+export const isLiveInUse = () => {
   const { state } = getLiveEventsClient().getConnectionStatus();
   return state === "connected" || state === "reconnecting";
 };
@@ -56,6 +64,20 @@ const pickFields = (source: Partial<TIssue>, keys: string[]): Partial<TIssue> =>
   const out: Record<string, unknown> = {};
   for (const key of keys) out[key] = (source as Record<string, unknown>)[key];
   return out as Partial<TIssue>;
+};
+
+/** What is left to send without the fields of a failed request. Edits with nothing left to send get the error. */
+const withoutFields = (pending: TPending, failed: string[], error: unknown): TEntry["pending"] => {
+  const left = Object.keys(pending.data).filter((key) => !failed.includes(key));
+  const waiters = pending.waiters.filter((waiter) => {
+    if (waiter.keys.some((key) => failed.includes(key))) waiter.failure = { error };
+    if (!waiter.failure || waiter.keys.some((key) => left.includes(key))) return true;
+    waiter.reject(error);
+    return false;
+  });
+  if (left.length > 0) return { data: pickFields(pending.data, left), waiters };
+  waiters.forEach((waiter) => waiter.resolve());
+  return undefined;
 };
 
 const pump = async (issueId: string, entry: TEntry) => {
@@ -69,19 +91,17 @@ const pump = async (issueId: string, entry: TEntry) => {
       // oxlint-disable-next-line no-await-in-loop
       await entry.send(batch.data);
       entry.confirmed = { ...entry.confirmed, ...batch.data };
-      batch.waiters.forEach((waiter) => waiter.resolve());
+      batch.waiters.forEach((waiter) => (waiter.failure ? waiter.reject(waiter.failure.error) : waiter.resolve()));
     } catch (error) {
-      // the payload waiting behind it is dropped: both go back to the confirmed server state
-      const dropped = entry.pending as TEntry["pending"];
-      entry.pending = undefined;
-      const keys = [...new Set([...Object.keys(batch.data), ...Object.keys(dropped?.data ?? {})])];
+      const failed = Object.keys(batch.data);
+      const waiting = entry.pending as TEntry["pending"];
+      entry.pending = waiting && withoutFields(waiting, failed, error);
       try {
-        entry.rollback(pickFields(entry.confirmed, keys));
+        entry.rollback(pickFields(entry.confirmed, failed));
       } catch (rollbackError) {
         console.error("work item rollback failed", rollbackError);
       }
       batch.waiters.forEach((waiter) => waiter.reject(error));
-      dropped?.waiters.forEach((waiter) => waiter.reject(error));
     }
   }
   entry.running = false;
@@ -127,10 +147,12 @@ export const issueSyncQueue = {
     // the latest caller's store sends and rolls back
     entry.send = send;
     entry.rollback = rollback;
-    const pending = entry.pending ?? { data: {}, waiters: [] };
+    const pending: TPending = entry.pending ?? { data: {}, waiters: [] };
     pending.data = { ...pending.data, ...data };
     entry.pending = pending;
-    const done = new Promise<void>((resolve, reject) => pending.waiters.push({ resolve, reject }));
+    const done = new Promise<void>((resolve, reject) =>
+      pending.waiters.push({ keys: Object.keys(data), resolve, reject })
+    );
     if (!entry.running) void pump(issueId, entry);
     return done;
   },
