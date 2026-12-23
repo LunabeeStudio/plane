@@ -41,6 +41,7 @@ from plane.db.models import (
     IssueLabel,
     ModuleIssue,
 )
+from plane.lunabee.pull_requests import github_pr_url_subquery
 from plane.utils.issue_filters import issue_filters
 from plane.utils.order_queryset import VIEW_ORDER_BY_ALLOWLIST, order_issue_queryset, sanitize_order_by
 from plane.bgtasks.recent_visited_task import recent_visited_task
@@ -205,6 +206,7 @@ class WorkspaceViewIssuesViewSet(BaseViewSet):
                     CycleIssue.objects.filter(issue=OuterRef("id"), deleted_at__isnull=True).values("cycle_id")[:1]
                 )
             )
+            .annotate(github_pr_url=github_pr_url_subquery())
             .annotate(
                 link_count=IssueLink.objects.filter(issue=OuterRef("id"))
                 .order_by()

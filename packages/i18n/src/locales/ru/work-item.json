@@ -3,6 +3,7 @@
     "label": "{count, plural, one {Рабочий элемент} other {Рабочие элементы}}",
     "all": "Все рабочие элементы",
     "edit": "Редактировать рабочий элемент",
+    "open_github_pull_request": "Открыть pull request в GitHub",
     "properties_overflow": {
       "trigger_aria_label": "{count, plural, one {ещё # свойство} few {ещё # свойства} many {ещё # свойств} other {ещё # свойства}}",
       "label_overflow_indicator": "{count, plural, one {+# метка} few {+# метки} many {+# меток} other {+# метки}}"

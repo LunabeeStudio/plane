@@ -3,6 +3,7 @@
     "label": "{count, plural, one {Pracovná položka} few {Pracovné položky} other {Pracovných položiek}}",
     "all": "Všetky pracovné položky",
     "edit": "Upraviť pracovnú položku",
+    "open_github_pull_request": "Otvoriť pull request na GitHube",
     "properties_overflow": {
       "trigger_aria_label": "{count, plural, one {# ďalšia vlastnosť} few {# ďalšie vlastnosti} many {# ďalšej vlastnosti} other {# ďalších vlastností}}",
       "label_overflow_indicator": "{count, plural, one {+# štítok} few {+# štítky} many {+# štítku} other {+# štítkov}}"

@@ -3,6 +3,7 @@
     "label": "{count, plural, one {სამუშაო ელემენტი} other {სამუშაო ელემენტები}}",
     "all": "ყველა სამუშაო ელემენტი",
     "edit": "სამუშაო ელემენტის რედაქტირება",
+    "open_github_pull_request": "GitHub pull request-ის გახსნა",
     "properties_overflow": {
       "trigger_aria_label": "{count, plural, one {კიდევ # თვისება} other {კიდევ # თვისება}}",
       "label_overflow_indicator": "{count, plural, one {+# იარლიყი} other {+# იარლიყი}}"

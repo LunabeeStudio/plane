@@ -11,6 +11,8 @@ import type { TIssue, TIssueServiceType } from "@plane/types";
 import { EIssueServiceType } from "@plane/types";
 // services
 import { IssueArchiveService, WorkspaceDraftService, IssueService } from "@/services/issue";
+// lib
+import { getGithubPrUrl } from "@/lib/github-pull-request";
 // live updates
 import { startRead } from "@/lib/live-events/guarded-read";
 // types
@@ -167,6 +169,7 @@ export class IssueStore implements IIssueStore {
       sub_issues_count: issue?.sub_issues_count,
       attachment_count: issue?.attachment_count,
       link_count: issue?.link_count,
+      ...(issue?.issue_link && { github_pr_url: getGithubPrUrl(issue.issue_link) }),
       project_id: issue?.project_id,
       parent_id: issue?.parent_id,
       cycle_id: issue?.cycle_id,
