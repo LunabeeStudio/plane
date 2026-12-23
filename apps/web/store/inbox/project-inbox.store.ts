@@ -6,6 +6,7 @@
 
 import { uniq, update, isEmpty, omit, set } from "lodash-es";
 // live updates
+import { trackIntakeListService } from "@/lib/live-events/tracked-detail-services";
 import { unsavedInput } from "@/lib/live-events/unsaved-input";
 import { action, computed, makeObservable, observable, runInAction } from "mobx";
 import { computedFn } from "mobx-utils";
@@ -38,6 +39,7 @@ type TLoader =
   | undefined;
 
 export interface IProjectInboxStore {
+  PER_PAGE_COUNT: number;
   currentTab: TInboxIssueCurrentTab;
   loader: TLoader;
   error: { message: string; status: "init-error" | "pagination-error" } | undefined;
@@ -125,7 +127,7 @@ export class ProjectInboxStore implements IProjectInboxStore {
       createInboxIssue: action,
       deleteInboxIssue: action,
     });
-    this.inboxIssueService = new InboxIssueService();
+    this.inboxIssueService = trackIntakeListService(new InboxIssueService());
   }
 
   // computed

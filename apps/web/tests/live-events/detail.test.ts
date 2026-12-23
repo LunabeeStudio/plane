@@ -115,6 +115,19 @@ describe("unsaved input", () => {
     expect(p.issueMap.getIssueById("t1")!.description_html).toBe("<p>remote</p>");
   });
 
+  it("refreshes a work item that was closed with it", async () => {
+    const p = await peek();
+    unsavedInput.hold("t1", "name");
+    p.server.set("t1", { name: "theirs" });
+    p.emit("t1");
+    await wait(SETTLED_MS);
+    expect(p.issueMap.getIssueById("t1")!.name).not.toBe("theirs");
+    p.detail.peekIssue = undefined;
+    unsavedInput.release("t1", "name");
+    await wait(SETTLED_MS);
+    expect(p.issueMap.getIssueById("t1")!.name).toBe("theirs");
+  });
+
   it("changes nothing without live updates", async () => {
     const p = await peek();
     live.state = "idle";
@@ -122,6 +135,58 @@ describe("unsaved input", () => {
     p.issueMap.addIssue([makeIssue("t1", { description_html: "<p>remote</p>" })]);
     unsavedInput.release("t1", "description_html");
     expect(p.issueMap.getIssueById("t1")!.description_html).toBe("<p>remote</p>");
+  });
+});
+
+describe("a failed read", () => {
+  type TRead = (...args: unknown[]) => Promise<unknown>;
+  /** the next `count` calls fail */
+  const failNext = (service: object, method: string, count: number, matches = (_args: unknown[]) => true) => {
+    const read = Reflect.get(service, method) as TRead;
+    let calls = 0;
+    Reflect.set(service, method, (...args: unknown[]) =>
+      matches(args) && calls++ < count ? Promise.reject({ error: "502" }) : read(...args)
+    );
+    return () => calls;
+  };
+  const issueServiceOf = (p: Awaited<ReturnType<typeof peek>>) => Reflect.get(p.detail.issue, "issueService") as object;
+
+  it("of the detail is tried again", async () => {
+    const p = await peek();
+    failNext(issueServiceOf(p), "retrieve", 2);
+    p.server.set("t1", { description_html: "<p>remote</p>" });
+    p.emit("t1");
+    await wait(30_000);
+    expect(p.issueMap.getIssueById("t1")!.description_html).toBe("<p>remote</p>");
+  });
+
+  it("is given up in the end, and when the work item was closed", async () => {
+    const p = await peek();
+    const calls = failNext(issueServiceOf(p), "retrieve", Infinity);
+    p.emit("t1");
+    await wait(60 * 60_000);
+    expect(calls()).toBe(9);
+    p.emit("t1");
+    await wait(FLUSH_MS);
+    p.detail.peekIssue = undefined;
+    await wait(60 * 60_000);
+    expect(calls()).toBe(10);
+  });
+
+  it("of the comments is tried again", async () => {
+    const p = await peek();
+    p.remote.comments = [makeComment("c1", 1)];
+    await p.detail.fetchComments("ws", PROJECT, "t1");
+    p.remote.comments = [makeComment("c1", 1, "<p>edited</p>")];
+    // only the full reads: fetchIssue also reads the new comments, and does not wait for them
+    const isFullRead = (args: unknown[]) => !(args[3] as { created_at__gt?: string }).created_at__gt;
+    failNext(Reflect.get(p.detail.comment, "issueCommentService"), "getIssueComments", 2, isFullRead);
+    p.emit("t1", { kinds: ["comment"], verbs: ["updated"] });
+    await wait(1000);
+    failNext(Reflect.get(p.detail.activity, "issueActivityService"), "getIssueActivities", 1);
+    p.emit("t1", { kinds: ["link"] }); // reads the activity only, and does not stand for the comments
+    await wait(30_000);
+    expect(p.detail.comment.getCommentById("c1")!.comment_html).toBe("<p>edited</p>");
   });
 });
 
@@ -140,12 +205,10 @@ describe("the intake pane", () => {
       await new Promise((resolve) => setTimeout(resolve, ms));
       return read;
     };
-    Object.assign(p.applier, { inboxIssueService: { retrieve: () => answer(1000) } });
+    Object.assign(Reflect.get(p.applier, "intake"), { inboxIssueService: { retrieve: () => answer(1000) } });
     const item = inbox.inboxIssues.t1;
-    Object.assign(item, {
-      inboxIssueService: {
-        updateIssue: async (_s: string, _p: string, _id: string, data: object) => void Object.assign(table.issue, data),
-      },
+    Object.assign(Reflect.get(item, "inboxIssueService"), {
+      patch: async (_url: string, data: { issue: object }) => void Object.assign(table.issue, data.issue),
     });
     return { ...p, item, table };
   };

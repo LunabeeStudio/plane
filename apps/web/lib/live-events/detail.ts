@@ -9,10 +9,14 @@
 import { toJS } from "mobx";
 import { cloneDeep, isEqual } from "lodash-es";
 import type { TIssue } from "@plane/types";
+// services
+import { IssueCommentService } from "@/services/issue";
 // local imports
 import { changeKey, hasCommentChange, isNotFoundError, shouldResetComments } from "./apply";
 import type { ILiveApplierDeps } from "./apply";
+import { FailedReads } from "./failed-reads";
 import { localEdits } from "./local-edits";
+import { refetchComments } from "./refetch-comments";
 import { unsavedInput } from "./unsaved-input";
 
 export const PEEK_FETCH_THROTTLE_MS = 2000;
@@ -28,6 +32,8 @@ type TDetailHooks = {
 };
 
 export class LiveDetail {
+  private commentService = new IssueCommentService();
+  private failedReads = new FailedReads();
   private lastFetch = new Map<string, number>();
   private trailingTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private stopListening: () => void;
@@ -44,6 +50,7 @@ export class LiveDetail {
   dispose() {
     this.disposed = true;
     this.stopListening();
+    this.failedReads.dispose();
     this.trailingTimers.forEach((timer) => clearTimeout(timer));
     this.trailingTimers.clear();
   }
@@ -101,14 +108,19 @@ export class LiveDetail {
   /** `fetchingIssue`: a fetchIssue is running, which brings the activity and the new comments itself. */
   private async refreshTimeline(issueId: string, kinds: Set<string>, fetchingIssue: boolean) {
     const { workspaceSlug, projectId, issueDetail } = this.deps;
+    // what is read depends on the kinds, so each combination has its own retries
+    const readKey = `timeline:${issueId}:${[...kinds].join()}`;
     try {
-      if (shouldResetComments(kinds)) await issueDetail.comment.refetchComments(workspaceSlug, projectId, issueId);
+      if (shouldResetComments(kinds))
+        await refetchComments(issueDetail, this.commentService, workspaceSlug, projectId, issueId);
       else if (!fetchingIssue && hasCommentChange(kinds))
         await issueDetail.fetchComments(workspaceSlug, projectId, issueId, "mutate");
-      if (this.disposed || fetchingIssue) return;
-      await issueDetail.fetchActivities(workspaceSlug, projectId, issueId, "mutate");
+      if (this.disposed) return;
+      if (!fetchingIssue) await issueDetail.fetchActivities(workspaceSlug, projectId, issueId, "mutate");
+      this.failedReads.succeeded(readKey);
     } catch (error) {
       console.error("live detail refresh failed", error);
+      this.retry(readKey, issueId, [...kinds], error);
     }
   }
 
@@ -143,6 +155,7 @@ export class LiveDetail {
     issueDetail
       .fetchIssue(workspaceSlug, projectId, issueId, shouldApply)
       .then(() => {
+        this.failedReads.succeeded(`issue:${issueId}`);
         if (this.disposed) return undefined;
         if (isStale) return this.hooks.deferLocal([issueId], new Map());
         // the refreshed detail may carry a label or state the stores do not know yet
@@ -151,8 +164,23 @@ export class LiveDetail {
       .catch((error: unknown) => {
         // gone or no longer visible: close the peek, anything else is transient
         if (isNotFoundError(error) && this.getOpenIssueIds().includes(issueId)) this.closeOpenIssues([issueId]);
-        else console.error("live detail fetch failed", error);
+        else {
+          console.error("live detail fetch failed", error);
+          this.retry(`issue:${issueId}`, issueId, [changeKey("issue", "updated")], error);
+        }
       });
+  }
+
+  /** Reads a work item again later, if it is still open then. */
+  private retry(read: string, issueId: string, keys: string[], error: unknown) {
+    if (this.disposed || isNotFoundError(error)) return;
+    this.failedReads.failed(read, () => {
+      if (this.isOpen(issueId)) this.hooks.enqueue([issueId], keys);
+    });
+  }
+
+  private isOpen(issueId: string): boolean {
+    return this.getOpenIssueIds().includes(issueId) || this.hooks.openIntakeIssueId() === issueId;
   }
 
   /**
@@ -176,12 +204,23 @@ export class LiveDetail {
     return false;
   }
 
-  /** The user's text is saved or given up: read what was skipped meanwhile. `id` is a work item or a comment. */
+  /**
+   * The user's text is saved or given up: read what was skipped meanwhile, also when the work item was closed with
+   * it, because the lists show its title. `id` is a work item or a comment.
+   */
   private onInputReleased(id: string) {
-    const intakeId = this.hooks.openIntakeIssueId();
-    const openIds = [...this.getOpenIssueIds(), ...(intakeId ? [intakeId] : [])];
-    if (openIds.includes(id)) this.hooks.enqueue([id], [changeKey("issue", "updated")]);
-    const issueId = openIds.find((openId) => this.deps.issueDetail.comment.getCommentsByIssueId(openId)?.includes(id));
-    if (issueId) void this.refreshTimeline(issueId, new Set([changeKey("comment", "updated")]), false);
+    const { projectId, issueMap, projectInbox, issueDetail } = this.deps;
+    const isOfProject = (issueId: string) =>
+      this.isOpen(issueId) ||
+      issueMap.getIssueById(issueId)?.project_id === projectId ||
+      (projectInbox.currentInboxProjectId === projectId && !!projectInbox.inboxIssues[issueId]);
+    if (isOfProject(id)) {
+      this.hooks.enqueue([id], [changeKey("issue", "updated")]);
+      return;
+    }
+    const { comments } = issueDetail.comment;
+    const issueId = Object.keys(comments).find((key) => comments[key]?.includes(id));
+    if (issueId && isOfProject(issueId))
+      void this.refreshTimeline(issueId, new Set([changeKey("comment", "updated")]), false);
   }
 }

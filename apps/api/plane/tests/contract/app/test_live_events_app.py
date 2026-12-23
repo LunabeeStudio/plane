@@ -15,6 +15,8 @@ from plane.db.models import (
     DraftIssue,
     Estimate,
     FileAsset,
+    Intake,
+    IntakeIssue,
     Issue,
     IssueActivity,
     IssueRelation,
@@ -54,9 +56,7 @@ class TestWorkItems:
         assert event["actor_id"] == str(create_user.id)
 
     @pytest.mark.parametrize("field", ["state_id", "priority", "sort_order", "label_ids", "assignee_ids"])
-    def test_update(
-        self, session_client, base, live_events, live_project, live_states, make_issue, create_user, field
-    ):
+    def test_update(self, session_client, base, live_events, live_project, live_states, make_issue, create_user, field):
         issue = make_issue()
         label = Label.objects.create(name="Bug", project=live_project)
         value = {
@@ -382,9 +382,7 @@ class TestSwitchAndFailures:
 
         assert live_events.events == []
 
-    def test_redis_failure_does_not_reach_the_request(
-        self, session_client, base, live_events, make_issue, monkeypatch
-    ):
+    def test_redis_failure_does_not_reach_the_request(self, session_client, base, live_events, make_issue, monkeypatch):
         def fail(channel, message):
             raise ConnectionError("redis down")
 
@@ -470,3 +468,14 @@ def test_endpoints_read_by_the_live_refresh_are_never_stale(
     ok(session_client.patch(f"{base}/estimates/{estimate.id}/", payload, format="json"))
 
     assert names() == dict.fromkeys(reads, "After")
+
+
+def test_new_intake_item_is_published_once_it_is_in_the_intake(session_client, base, live_events, live_project):
+    Intake.objects.create(name="Intake", project=live_project, is_default=True)
+    live_events.probe = lambda: IntakeIssue.objects.filter(project=live_project).count()
+
+    ok(session_client.post(f"{base}/intake-issues/", {"issue": {"name": "New"}}, format="json"))
+
+    [in_intake] = [n for e, n in zip(live_events.events, live_events.seen) if e["kind"] == "intake"]
+    assert in_intake == 1
+    assert live_events.ids("intake", "created") == {str(IntakeIssue.objects.get(project=live_project).issue_id)}

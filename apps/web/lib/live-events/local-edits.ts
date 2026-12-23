@@ -24,11 +24,31 @@
 /** A full refetch waits this long after the user's last local edit (a burst of moves settles first). */
 export const LOCAL_QUIET_MS = 1500;
 
+/** Live updates do not wait for a request longer than this: it may never answer. */
+export const REQUEST_LIMIT_MS = 60_000;
+
+/** The answer of the request, or an error after REQUEST_LIMIT_MS. An answer that comes later is ignored. */
+export const withLimit = async <T>(request: Promise<T>): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error("The request got no answer")), REQUEST_LIMIT_MS);
+  });
+  try {
+    return await Promise.race([request, limit]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
 let seq = 0;
 let lastEditAt = 0;
 let remoteDepth = 0;
 const issueSeqs = new Map<string, number>();
-const inFlight = new Map<string, number>();
+/** when each edit in flight started; one that is older than REQUEST_LIMIT_MS does not count any more */
+const inFlight = new Map<string, Set<{ startedAt: number }>>();
+const lateListeners = new Set<() => void>();
+
+const isLate = ({ startedAt }: { startedAt: number }) => Date.now() - startedAt >= REQUEST_LIMIT_MS;
 
 const touch = (issueId?: string) => {
   if (remoteDepth > 0) return;
@@ -44,16 +64,15 @@ export const localEdits = {
   /** Starts an edit that waits for the server. Call the returned function once the request has settled. */
   begin(issueId: string): () => void {
     touch(issueId);
-    inFlight.set(issueId, (inFlight.get(issueId) ?? 0) + 1);
-    let ended = false;
+    const edit = { startedAt: Date.now() };
+    const edits = inFlight.get(issueId) ?? new Set();
+    inFlight.set(issueId, edits.add(edit));
     return () => {
-      if (ended) return;
-      ended = true;
-      const left = (inFlight.get(issueId) ?? 1) - 1;
-      if (left > 0) inFlight.set(issueId, left);
-      else inFlight.delete(issueId);
+      if (!edits.delete(edit)) return;
+      if (edits.size === 0) inFlight.delete(issueId);
       // the server state changed when the request settled: reads started before now are stale
       touch(issueId);
+      if (isLate(edit)) lateListeners.forEach((listener) => listener());
     };
   },
 
@@ -72,9 +91,18 @@ export const localEdits = {
 
   seq: () => seq,
   issueSeq: (issueId: string) => issueSeqs.get(issueId) ?? 0,
-  isInFlight: (issueId: string) => inFlight.has(issueId),
-  anyInFlight: () => inFlight.size > 0,
+  isInFlight: (issueId: string) => [...(inFlight.get(issueId) ?? [])].some((edit) => !isLate(edit)),
+  anyInFlight: () => [...inFlight.values()].some((edits) => [...edits].some((edit) => !isLate(edit))),
   msSinceLastEdit: () => Date.now() - lastEditAt,
+
+  /**
+   * Calls the listener when a request settles after REQUEST_LIMIT_MS. What its caller then writes to the stores (the
+   * answer, or the state before a failed edit) may be older than what they hold. Returns the unsubscribe function.
+   */
+  onLate(listener: () => void): () => void {
+    lateListeners.add(listener);
+    return () => lateListeners.delete(listener);
+  },
 
   /** Runs changes that come from the server (the live applier), so they are not counted as local edits. */
   remote<T>(fn: () => T): T {

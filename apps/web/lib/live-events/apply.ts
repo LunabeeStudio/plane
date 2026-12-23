@@ -11,7 +11,6 @@ import { ALL_ISSUES } from "@plane/constants";
 import type { TIssue } from "@plane/types";
 // services
 import { IssueService } from "@/services/issue/issue.service";
-import { InboxIssueService } from "@/services/inbox";
 // local imports
 import type { TLiveEvent, TLiveItem } from "./client";
 import type { IProjectIssues } from "@/store/issue/project";
@@ -25,11 +24,13 @@ import type { IIssueDetail } from "@/store/issue/issue-details/root.store";
 import type { IIssueStore } from "@/store/issue/issue.store";
 import type { IBaseIssuesStore } from "@/store/issue/helpers/base-issues.store";
 // the user's own in-flight edits win over live reads that started before them
-import { localEdits } from "@/lib/live-events/local-edits";
+import { isLiveInUse } from "@/lib/live-events/issue-sync-queue";
+import { localEdits, withLimit } from "@/lib/live-events/local-edits";
 // filtered lists and saved views evaluate their filter on the fetched work item
 import { compileFilter } from "./filter-match";
 import type { TFilterMatcher } from "./filter-match";
 import { LiveDetail } from "./detail";
+import { LiveIntake } from "./intake";
 
 export const APPLY_DEBOUNCE_MS = 300;
 export const APPLY_DEBOUNCE_MAX_MS = 1000;
@@ -219,11 +220,6 @@ export const shownByPath = (pathname: string): TShown => {
   return /\/projects\/[^/]+\/pages(\/|$)/.test(pathname) ? "nothing" : "definitions";
 };
 
-/** an intake list refresh (new intake items, full refreshes) waits this long, merged across a burst */
-export const INTAKE_LIST_DEBOUNCE_MS = 1000;
-
-const isIntakeKey = (key: string) => key.startsWith("intake:");
-
 export interface ILiveApplierDeps {
   workspaceSlug: string;
   projectId: string;
@@ -297,9 +293,8 @@ const isListLoaded = (store: IBaseIssuesStore): boolean =>
 
 export class LiveWorkItemsApplier {
   private issueService = new IssueService();
-  private inboxIssueService = new InboxIssueService();
-  private intakeListTimer: ReturnType<typeof setTimeout> | undefined;
   private pending = new Map<string, Set<string>>();
+  private pendingSince = 0;
   private debounceTimer: ReturnType<typeof setTimeout> | undefined;
   private debounceStartedAt = 0;
   private coarseTimer: ReturnType<typeof setTimeout> | undefined;
@@ -321,6 +316,7 @@ export class LiveWorkItemsApplier {
   // what waits for a list to load
   private afterLoad = new Map<IBaseIssuesStore, TAfterLoad>();
   private stopMetadataWait: (() => void) | undefined;
+  private stopLateListener: () => void;
   private ownActorTimers = new Set<ReturnType<typeof setTimeout>>();
   private deferTimers = new Set<ReturnType<typeof setTimeout>>();
   // unknown label/state ids a metadata refresh was already started for (never retried, so an id that
@@ -328,6 +324,7 @@ export class LiveWorkItemsApplier {
   private unknownMetadataTried = new Set<string>();
   private unknownMetadataTimer: ReturnType<typeof setTimeout> | undefined;
   private detail: LiveDetail;
+  private intake: LiveIntake;
   private disposed = false;
 
   private deps: ILiveApplierDeps;
@@ -335,11 +332,38 @@ export class LiveWorkItemsApplier {
   constructor(deps: ILiveApplierDeps) {
     this.deps = deps;
     this.detail = new LiveDetail(deps, {
-      openIntakeIssueId: () => this.openIntakeIssueId(),
+      openIntakeIssueId: () => this.intake.openIssueId(),
       enqueue: (issueIds, keys) => this.enqueue(issueIds, keys),
       deferLocal: (issueIds, batch) => this.deferLocal(issueIds, batch),
       noteUnknownMetadata: (issues) => this.noteUnknownMetadata(issues),
     });
+    this.intake = new LiveIntake(deps, {
+      enqueue: (issueIds, keys) => this.enqueue(issueIds, keys),
+      deferLocal: (issueIds, batch) => this.deferLocal(issueIds, batch),
+      refreshDetail: (issueId, keys) => this.detail.refreshIntakeDetail(issueId, keys),
+    });
+    // a page that may not fit the list, and the late answer of a request that was given up
+    for (const store of this.getStores()) store.live.requestRefresh = () => this.requestRouteRecount(store);
+    this.stopLateListener = localEdits.onLate(() => this.requestRouteRecount());
+  }
+
+  private getStores(): IBaseIssuesStore[] {
+    const { projectIssues, cycleIssues, moduleIssues, viewIssues, archivedIssues, workspace } = this.deps;
+    return [
+      projectIssues,
+      cycleIssues,
+      moduleIssues,
+      viewIssues,
+      archivedIssues,
+      ...(workspace ? [workspace.issues] : []),
+    ];
+  }
+
+  /** Refreshes the lists on screen, or only `store` if it is one of them. */
+  private requestRouteRecount(only?: IBaseIssuesStore) {
+    // without live updates nothing refreshes by itself
+    if (this.disposed || !isLiveInUse()) return;
+    for (const { store } of this.getTargets()) if (!only || store === only) this.requestRecount(store);
   }
 
   dispose() {
@@ -349,12 +373,13 @@ export class LiveWorkItemsApplier {
     this.afterLoad.forEach((waiting) => waiting.stop());
     this.afterLoad.clear();
     this.stopMetadataWait?.();
+    this.stopLateListener();
     if (this.recountTimer) clearTimeout(this.recountTimer);
     if (this.unknownMetadataTimer) clearTimeout(this.unknownMetadataTimer);
-    if (this.intakeListTimer) clearTimeout(this.intakeListTimer);
     this.ownActorTimers.forEach((timer) => clearTimeout(timer));
     this.deferTimers.forEach((timer) => clearTimeout(timer));
     this.detail.dispose();
+    this.intake.dispose();
     this.ownActorTimers.clear();
     this.deferTimers.clear();
     this.pending.clear();
@@ -373,11 +398,11 @@ export class LiveWorkItemsApplier {
 
     if (event.type === "resync" || event.full_refresh) {
       this.scheduleCoarse(true);
-      this.scheduleIntakeList();
+      this.intake.scheduleList();
       // an open peek is not part of any list, refresh it too
       const peeked = this.detail.getOpenIssueIds();
       // and the intake item open in the intake detail pane
-      const intakeOpen = this.openIntakeIssueId();
+      const intakeOpen = this.intake.openIssueId();
       if (intakeOpen && !peeked.includes(intakeOpen)) peeked.push(intakeOpen);
       if (peeked.length > 0) this.enqueue(peeked, [changeKey("issue", "updated")]);
       return;
@@ -400,6 +425,7 @@ export class LiveWorkItemsApplier {
 
   private enqueue(issueIds: string[], keys: string[]) {
     if (issueIds.length === 0) return;
+    if (this.pending.size === 0) this.pendingSince = Date.now();
     for (const id of issueIds) {
       const kinds = this.pending.get(id) ?? new Set<string>();
       keys.forEach((key) => kinds.add(key));
@@ -467,7 +493,7 @@ export class LiveWorkItemsApplier {
     let failed = false;
     const readAt = ++this.lastRead;
     this.coarseRunning = true;
-    const refreshes: Promise<unknown>[] = targets.map(async (target) => {
+    const refreshes = targets.map(async (target) => {
       try {
         if ((await target.store.live.refetch(target.refetch)) === "applied") {
           this.listReadAt = readAt;
@@ -486,7 +512,7 @@ export class LiveWorkItemsApplier {
     });
     // a full refresh may carry a state, label, cycle or module definition change: the metadata
     // stores follow it
-    if (all) refreshes.push(this.refreshMetadata());
+    if (all) void this.refreshMetadata();
     await Promise.all(refreshes);
     this.coarseRunning = false;
     // only the lists that need it are read again (recountStores)
@@ -550,8 +576,8 @@ export class LiveWorkItemsApplier {
   }
 
   /**
-   * Refreshes a list that cannot be patched, or whose counts may be wrong, through the same in-place refetch as a full refresh. The first
-   * request runs after COARSE_DEBOUNCE_MS, the next ones at most every RECOUNT_MIN_INTERVAL_MS.
+   * Refreshes a list that cannot be patched, or whose counts may be wrong, through the same in-place refetch as a
+   * full refresh. The first request runs after COARSE_DEBOUNCE_MS, the next ones at most every RECOUNT_MIN_INTERVAL_MS.
    */
   private requestRecount(store: IBaseIssuesStore) {
     this.recountStores.add(store);
@@ -598,75 +624,6 @@ export class LiveWorkItemsApplier {
       waiting.changes.set(id, new Set([...(waiting.changes.get(id) ?? []), ...keys]));
     if (waiting.changes.size > CHUNK_SIZE) waiting.refresh = true;
     if (waiting.refresh) waiting.changes.clear();
-  }
-
-  // ---- intake (triage) list ----
-
-  /** The intake store holds this project's list (it is loaded only while the intake route is or was open). */
-  private intakeOnScreen(): boolean {
-    return !!this.deps.getRoute().intake && this.deps.projectInbox.currentInboxProjectId === this.deps.projectId;
-  }
-
-  /** the intake item shown in the intake detail pane, while the intake route is on screen. */
-  private openIntakeIssueId(): string | undefined {
-    if (!this.intakeOnScreen()) return undefined;
-    return this.deps.getRoute().intakeIssueId || undefined;
-  }
-
-  /**
-   * Known intake items are read one by one (status, snooze, duplicate, the work item fields) and merged into
-   * the store, so they move between the open and closed tabs through the store's own filters. An event for
-   * an intake item the list does not hold yet (a new submission) refreshes the list instead.
-   */
-  private async refreshIntake(batch: Map<string, Set<string>>) {
-    if (!this.intakeOnScreen()) return;
-    const { workspaceSlug, projectId, projectInbox } = this.deps;
-    const known: string[] = [];
-    let listNeeded = false;
-    for (const [id, keys] of batch) {
-      if (projectInbox.inboxIssues[id]) known.push(id);
-      else if ([...keys].some(isIntakeKey)) listNeeded = true;
-    }
-    if (listNeeded) this.scheduleIntakeList();
-    const openId = this.openIntakeIssueId();
-    await Promise.all(
-      known.map(async (id) => {
-        try {
-          const seq = localEdits.issueSeq(id);
-          const inboxIssue = await this.inboxIssueService.retrieve(workspaceSlug, projectId, id);
-          if (this.disposed || !this.intakeOnScreen()) return;
-          // the user edited it since the read started: read it again after the edit has settled
-          if (localEdits.isInFlight(id) || localEdits.issueSeq(id) !== seq) return this.deferLocal([id], batch);
-          runInAction(() => projectInbox.createOrUpdateInboxIssue([inboxIssue], workspaceSlug, projectId));
-          // the open detail pane also shows the item's comments and activity, which the intake
-          // read does not carry; they are refetched like an open peek's (no fetchIssue: the item, name and
-          // description included, comes from the intake read above)
-          if (id === openId && openId === this.openIntakeIssueId())
-            await this.detail.refreshIntakeDetail(id, batch.get(id));
-        } catch (error) {
-          if (!isNotFoundError(error)) throw error;
-          // deleted, or no longer an intake item: it leaves the list
-          if (this.disposed || !this.intakeOnScreen()) return;
-          runInAction(() => {
-            projectInbox.inboxIssueIds = projectInbox.inboxIssueIds.filter((value) => value !== id);
-            delete projectInbox.inboxIssues[id];
-          });
-        }
-      })
-    );
-  }
-
-  /** Refetches the first page of the intake list in place ("mutation-loading" shows no loader). */
-  private scheduleIntakeList() {
-    if (this.intakeListTimer || !this.intakeOnScreen()) return;
-    this.intakeListTimer = setTimeout(() => {
-      this.intakeListTimer = undefined;
-      if (this.disposed || !this.intakeOnScreen()) return;
-      const { workspaceSlug, projectId, projectInbox } = this.deps;
-      projectInbox
-        .fetchInboxIssues(workspaceSlug, projectId, "mutation-loading")
-        .catch((error: unknown) => console.error("live intake list refresh failed", error));
-    }, INTAKE_LIST_DEBOUNCE_MS);
   }
 
   /** re-enqueues work items whose live read lost to a newer local edit. */
@@ -769,24 +726,23 @@ export class LiveWorkItemsApplier {
     return targets;
   }
 
-  /** Whether the list a target shows holds the work item (`keepSubIssue`: see LiveList.isListable). */
-  private belongs(target: TListTarget, issue: TIssue, keepSubIssue: boolean): boolean {
+  /** Whether the list a target shows holds the work item. */
+  private belongs(target: TListTarget, issue: TIssue): boolean {
     return (
       isIssueInScope(target.scope, this.deps.projectId, issue) &&
       (!target.matches || target.matches(issue)) &&
-      target.store.live.isListable(issue, keepSubIssue)
+      target.store.live.isListable(issue)
     );
   }
 
   /** Whether a work item that is neither listed nor part of the list may have been part of it, on an unloaded page. */
   private mayHaveLeft(target: TListTarget, before: TIssue | undefined, after: TIssue, keys: Set<string>): boolean {
-    if (before) return this.belongs(target, before, false);
+    if (before) return this.belongs(target, before);
     const { scope } = target;
     if (!isIssueInScope(scope, this.deps.projectId, after))
       return scope.kind !== "project" && [...keys].some((key) => key.startsWith(`${scope.kind}:`));
-    // a hidden sub work item was never listed
-    if (!target.store.live.isListable(after, false)) return false;
-    // it does not match the filter; a work item that was only created never did
+    // it does not match the filter, or is a hidden sub work item: that may be new. A work item that was only created
+    // was never listed.
     return [...keys].some((key) => key !== changeKey("issue", "created"));
   }
 
@@ -795,26 +751,22 @@ export class LiveWorkItemsApplier {
     const { store } = target;
     const id = after.id;
     const inList = listContainsIssue(store.groupedIssueIds, id);
-    const keepSubIssue = inList && !!before?.parent_id;
     const action = decideStoreAction({
       scope: target.scope,
       projectId: this.deps.projectId,
       issue: after,
       inList,
-      matches: (issue) => this.belongs(target, issue, keepSubIssue),
+      matches: (issue) => this.belongs(target, issue),
     });
     const canMove = hasMembershipChange(keys);
-    if (action === "update" && store.live.hasListValueGroups()) {
-      // never certain while the list has more pages, so it is refreshed once for each place of the work item
-      if (store.live.applyChange(id, before, after, canMove)) this.recounted.get(store)?.delete(id);
-      else this.requestRecountOnce(store, id, store.live.getSignature(after));
-    } else if (action === "update" || action === "remove") {
-      this.recounted.get(store)?.delete(id);
-      if (!store.live.applyChange(id, before, action === "update" ? after : undefined, canMove))
-        this.requestRecount(store);
+    if (action === "update" || action === "remove") {
+      const applied = store.live.applyChange(id, before, action === "update" ? after : undefined, canMove);
+      if (applied === "check") this.requestRecountOnce(store, id, store.live.getSignature(after));
+      else this.recounted.get(store)?.delete(id);
+      if (applied === "wrong") this.requestRecount(store);
     } else if (action === "add") {
       // not listed: either new here, or on a page that is not loaded and already counted
-      if (!store.live.applyChange(id, before, after, canMove) && canMove)
+      if (store.live.applyChange(id, before, after, canMove) !== "exact" && canMove)
         this.requestRecountOnce(store, id, store.live.getSignature(after));
     } else if (!store.live.isFullyLoaded() && canMove && this.mayHaveLeft(target, before, after, keys)) {
       this.requestRecountOnce(store, id, "out");
@@ -827,12 +779,12 @@ export class LiveWorkItemsApplier {
     const before = this.deps.issueMap.getIssueById(id);
     if (listContainsIssue(store.groupedIssueIds, id)) {
       this.recounted.get(store)?.delete(id);
-      if (!store.live.applyChange(id, before, undefined, true)) this.requestRecount(store);
+      if (store.live.applyChange(id, before, undefined, true) !== "exact") this.requestRecount(store);
       return;
     }
     // it was counted only if it is on a page that is not loaded
     if (store.live.isFullyLoaded() || !hasMembershipChange(keys)) return;
-    if (before && !this.belongs(target, before, false)) return;
+    if (before && !this.belongs(target, before)) return;
     this.requestRecountOnce(store, id, "missing");
   }
 
@@ -842,6 +794,7 @@ export class LiveWorkItemsApplier {
     await Promise.all(this.getRouteTargets().map((target) => target.store.live.settled()));
     if (this.disposed || this.pending.size === 0) return;
     const batch = this.pending;
+    const since = this.pendingSince;
     this.pending = new Map();
     const { workspaceSlug, projectId, issueMap } = this.deps;
     const readAt = ++this.lastRead;
@@ -862,7 +815,7 @@ export class LiveWorkItemsApplier {
     const fetched = new Map<string, TIssue>();
     const missing: string[] = [];
     // the intake list is updated from its own endpoint, alongside the work item lists
-    const intake = this.refreshIntake(batch).catch((error: unknown) =>
+    const intake = withLimit(this.intake.refresh(batch)).catch((error: unknown) =>
       console.error("live intake refresh failed", error)
     );
     try {
@@ -870,7 +823,9 @@ export class LiveWorkItemsApplier {
         chunkIds(ids).map(async (chunk) => ({
           chunk,
           // not a visit: the user did not open the project, a colleague changed it
-          issues: await this.issueService.retrieveIssues(workspaceSlug, projectId, chunk, { skip_visit: true }),
+          issues: await withLimit(
+            this.issueService.retrieveIssues(workspaceSlug, projectId, chunk, { skip_visit: true })
+          ),
         }))
       );
       for (const { chunk, issues } of responses) {
@@ -943,6 +898,11 @@ export class LiveWorkItemsApplier {
           const keys = batch.get(id) ?? new Set<string>();
           for (const target of listTargets) this.removeFromList(target, id, keys);
           if (hasIssueDeleted(keys)) issueMap.removeIssue(id);
+        }
+
+        for (const { store } of listTargets) {
+          store.live.trim();
+          if ([...batch.values()].some(hasMembershipChange)) store.live.noteChanges(since);
         }
       })
     );

@@ -23,8 +23,10 @@
  * PATCH at once and reverts itself, as it did before live updates existed.
  */
 
+import { omit } from "lodash-es";
 import type { TIssue } from "@plane/types";
 import { getLiveEventsClient } from "./client";
+import { withLimit } from "./local-edits";
 
 type TWaiter = {
   keys: string[];
@@ -39,8 +41,8 @@ type TPending = { data: Partial<TIssue>; waiters: TWaiter[] };
 type TEntry = {
   /** the last state the server confirmed (or held before the first edit of this run) */
   confirmed: Partial<TIssue>;
-  /** fields not yet sent, merged; undefined when nothing waits */
-  pending: TPending | undefined;
+  /** fields not yet sent, merged; more than one payload only where skip_activity differs */
+  pending: TPending[];
   running: boolean;
   send: (payload: Partial<TIssue>) => Promise<unknown>;
   rollback: (revert: Partial<TIssue>) => void;
@@ -66,38 +68,45 @@ const pickFields = (source: Partial<TIssue>, keys: string[]): Partial<TIssue> =>
   return out as Partial<TIssue>;
 };
 
+/**
+ * Not a field: with it the API records and announces nothing for the payload (a description changed by a migration).
+ * A payload with it is therefore never merged with one without it.
+ */
+const SKIP_ACTIVITY = "skip_activity";
+const skipOf = (data: Partial<TIssue>) => (data as Record<string, unknown>)[SKIP_ACTIVITY];
+const fieldsOf = (data: Partial<TIssue>) => Object.keys(data).filter((key) => key !== SKIP_ACTIVITY);
+
 /** What is left to send without the fields of a failed request. Edits with nothing left to send get the error. */
-const withoutFields = (pending: TPending, failed: string[], error: unknown): TEntry["pending"] => {
-  const left = Object.keys(pending.data).filter((key) => !failed.includes(key));
+const withoutFields = (pending: TPending, failed: string[], error: unknown): TPending[] => {
+  const left = fieldsOf(pending.data).filter((key) => !failed.includes(key));
   const waiters = pending.waiters.filter((waiter) => {
     if (waiter.keys.some((key) => failed.includes(key))) waiter.failure = { error };
     if (!waiter.failure || waiter.keys.some((key) => left.includes(key))) return true;
     waiter.reject(error);
     return false;
   });
-  if (left.length > 0) return { data: pickFields(pending.data, left), waiters };
+  const dropped = fieldsOf(pending.data).filter((key) => !left.includes(key));
+  if (left.length > 0) return [{ data: omit(pending.data, dropped) as Partial<TIssue>, waiters }];
   waiters.forEach((waiter) => waiter.resolve());
-  return undefined;
+  return [];
 };
 
 const pump = async (issueId: string, entry: TEntry) => {
   entry.running = true;
-  while (entry.pending) {
-    const batch = entry.pending;
-    entry.pending = undefined;
+  for (let batch = entry.pending.shift(); batch; batch = entry.pending.shift()) {
+    const fields = fieldsOf(batch.data);
     try {
       // sends whatever the latest caller provided, so the request uses the current route and service.
-      // One request at a time is the point of this queue, so the await stays in the loop.
+      // One request at a time is the point of this queue, so the await stays in the loop. A request without an
+      // answer counts as failed after a while; if the server did take it, its live event brings the change back.
       // oxlint-disable-next-line no-await-in-loop
-      await entry.send(batch.data);
-      entry.confirmed = { ...entry.confirmed, ...batch.data };
+      await withLimit(entry.send(batch.data));
+      entry.confirmed = { ...entry.confirmed, ...pickFields(batch.data, fields) };
       batch.waiters.forEach((waiter) => (waiter.failure ? waiter.reject(waiter.failure.error) : waiter.resolve()));
     } catch (error) {
-      const failed = Object.keys(batch.data);
-      const waiting = entry.pending as TEntry["pending"];
-      entry.pending = waiting && withoutFields(waiting, failed, error);
+      entry.pending = entry.pending.flatMap((pending) => withoutFields(pending, fields, error));
       try {
-        entry.rollback(pickFields(entry.confirmed, failed));
+        entry.rollback(pickFields(entry.confirmed, fields));
       } catch (rollbackError) {
         console.error("work item rollback failed", rollbackError);
       }
@@ -141,18 +150,17 @@ export const issueSyncQueue = {
     const { issueId, data, confirmedBase, send, rollback } = params;
     let entry = entries.get(issueId);
     if (!entry) {
-      entry = { confirmed: { ...confirmedBase }, pending: undefined, running: false, send, rollback };
+      entry = { confirmed: { ...confirmedBase }, pending: [], running: false, send, rollback };
       entries.set(issueId, entry);
     }
     // the latest caller's store sends and rolls back
     entry.send = send;
     entry.rollback = rollback;
-    const pending: TPending = entry.pending ?? { data: {}, waiters: [] };
+    let pending = entry.pending.at(-1);
+    if (!pending || skipOf(pending.data) !== skipOf(data)) entry.pending.push((pending = { data: {}, waiters: [] }));
     pending.data = { ...pending.data, ...data };
-    entry.pending = pending;
-    const done = new Promise<void>((resolve, reject) =>
-      pending.waiters.push({ keys: Object.keys(data), resolve, reject })
-    );
+    const { waiters } = pending;
+    const done = new Promise<void>((resolve, reject) => waiters.push({ keys: fieldsOf(data), resolve, reject }));
     if (!entry.running) void pump(issueId, entry);
     return done;
   },

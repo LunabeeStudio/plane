@@ -6,12 +6,17 @@
 
 /**
  * The live side of a work item list store: changes applied to its lists and counts, and refetches in place.
- * It is kept out of BaseIssuesStore, which upstream changes often. The store calls takesOverClear, takeAnswer and
- * onNextPage; the live applier calls the rest through `store.live`.
+ * It is kept out of BaseIssuesStore, which upstream changes often. The store calls patch and the methods that
+ * start with "on" or "take"; the live applier calls the rest through `store.live`.
+ *
+ * A list with more pages always holds the first rows of the server's list, without a gap: the next page is asked for
+ * by the number of loaded rows. A card that ends up last in such a list may belong further down, after rows that are
+ * not loaded. If a colleague moved it, it leaves the list (its page brings it back). If the user moved it, it stays
+ * where the user put it, but it is not counted as a loaded row until a page brings it.
  */
 
-import { clone, concat, get, isEqual, pull, set, uniq, update } from "lodash-es";
-import { runInAction } from "mobx";
+import { clone, concat, get, isEqual, pull, set, uniq, update, omit } from "lodash-es";
+import { runInAction, toJS } from "mobx";
 // plane imports
 import { ALL_ISSUES } from "@plane/constants";
 import type { IssuePaginationOptions, TGroupedIssues, TIssue } from "@plane/types";
@@ -20,13 +25,44 @@ import { EIssueGroupedAction } from "@/store/issue/helpers/base-issues.store";
 import type { BaseIssuesStore } from "@/store/issue/helpers/base-issues.store";
 import { getGroupKey } from "@/store/issue/helpers/base-issues-utils";
 // local imports
-import { LOCAL_QUIET_MS, localEdits } from "./local-edits";
+import { isLiveInUse, issueSyncQueue } from "./issue-sync-queue";
+import { LOCAL_QUIET_MS, REQUEST_LIMIT_MS, localEdits, withLimit } from "./local-edits";
 
 /** the most work items per group the list endpoints return in one page */
 const MAX_PER_PAGE = 1000;
 
 /** the properties with several values, by which a work item is in several groups */
 const LIST_VALUE_KEYS = new Set<keyof TIssue | undefined>(["label_ids", "assignee_ids", "module_ids"]);
+
+/** the orders the client sorts by exactly like the server; the others depend on names, or the server ignores them */
+const EXACT_ORDER_KEYS = new Set<keyof TIssue | undefined>([
+  "sort_order",
+  "created_at",
+  "updated_at",
+  "priority",
+  "start_date",
+  "target_date",
+]);
+
+/** fields that never change the lists */
+const TEXT_KEYS = ["name", "description_html"];
+
+/** an event may come this long after its change, so a page loaded that long before it may not hold the change */
+const PAGE_RACE_MS = 5000;
+
+/** a failed edit that the queue has reverted already; `cause` is the error of the request */
+export class RevertedError extends Error {
+  constructor(cause: unknown) {
+    super("The edit was reverted", { cause });
+  }
+}
+
+/** what applyChange tells: whether the lists and counts are right now, or have to be read again */
+export type TApplied =
+  | "exact"
+  /** they may be right: read them again once for this place of the work item */
+  | "check"
+  | "wrong";
 
 type TPath = string[];
 
@@ -48,6 +84,16 @@ export class LiveList {
   private armed: TRefetch | undefined;
   private active: TRefetch | undefined;
   private pending: Promise<unknown> | undefined;
+  // the user's own cards that are perhaps not among the first rows
+  private ownLoose = new Set<string>();
+  // the cards moved by the changes that are being applied (see trim)
+  private moved = new Set<string>();
+  // next pages: when the running ones started, when the last one came, when live changes were last applied
+  private pageStarts = new Map<string, { at: number; seq: number }>();
+  private lastPageAt = -Infinity;
+  private lastChangeAt = -Infinity;
+  /** set by the live applier: reads the lists again soon */
+  requestRefresh: (() => void) | undefined;
 
   constructor(store: BaseIssuesStore) {
     this.store = store;
@@ -69,13 +115,13 @@ export class LiveList {
    */
   async refetch(run: () => Promise<unknown>): Promise<"applied" | "stale" | "busy"> {
     const { store } = this;
-    const isPageLoading = Object.values(store.loader).includes("pagination");
-    if (isPageLoading || localEdits.anyInFlight() || localEdits.msSinceLastEdit() < LOCAL_QUIET_MS) return "busy";
+    if (this.isPageLoading() || localEdits.anyInFlight() || localEdits.msSinceLastEdit() < LOCAL_QUIET_MS)
+      return "busy";
     const { paginationOptions } = store;
     const token: TRefetch = { startSeq: localEdits.seq(), stale: false, superseded: false, paginationOptions };
     this.armed = token;
     // `run` reads the options synchronously, and its reactions run once they are restored
-    const pending = runInAction(() => {
+    const request = runInAction(() => {
       if (paginationOptions) store.paginationOptions = this.withLoadedRows(paginationOptions);
       try {
         return run();
@@ -83,12 +129,15 @@ export class LiveList {
         store.paginationOptions = paginationOptions;
       }
     });
+    const pending = withLimit(request);
     // fetchIssues calls clear() synchronously; if it did not (no pagination options yet), disarm
     if (this.armed === token) this.armed = undefined;
     this.pending = pending;
     try {
       await pending;
     } catch (error) {
+      // no answer: abort it, so that none comes later
+      if (this.active === token) store.controller.abort();
       // aborted by a newer load of the list, which brings newer data
       if (!token.superseded) throw error;
     } finally {
@@ -128,12 +177,80 @@ export class LiveList {
     this.active = undefined;
     if (refetch && (refetch.startSeq !== localEdits.seq() || localEdits.anyInFlight())) refetch.stale = true;
     if (refetch?.stale) this.store.setLoader(undefined);
+    else this.ownLoose.clear();
     return refetch;
   }
 
-  /** Called when a next page is added: the answer of a running refetch would not hold it. */
-  onNextPage() {
+  // ---- next pages ----
+
+  private isPageLoading(): boolean {
+    return [...this.pageStarts].some(
+      ([key, { at }]) => this.store.loader[key] === "pagination" && Date.now() - at < REQUEST_LIMIT_MS
+    );
+  }
+
+  /** Called when a next page is requested. Returns how many rows at the end of the list are not to be counted. */
+  onPageStart(groupId?: string, subGroupId?: string): number {
+    this.pageStarts.set(getGroupKey(groupId, subGroupId), { at: Date.now(), seq: localEdits.seq() });
+    const issueIds = this.store.getIssueIds(groupId, subGroupId) ?? [];
+    let count = 0;
+    while (count < issueIds.length && this.ownLoose.has(issueIds[issueIds.length - 1 - count])) count++;
+    return count;
+  }
+
+  /**
+   * Called when a next page is added. The answer of a running refetch would not hold it. The page itself may not fit
+   * the loaded rows, or hold an old state, when something changed while it was loading or shortly before.
+   */
+  onNextPage(issues: TIssue[], groupId?: string, subGroupId?: string) {
     if (this.active) this.active.stale = true;
+    issues.forEach(({ id }) => this.ownLoose.delete(id));
+    const key = getGroupKey(groupId, subGroupId);
+    const start = this.pageStarts.get(key);
+    this.pageStarts.delete(key);
+    this.lastPageAt = Date.now();
+    if (!start) return;
+    const isLate = Date.now() - start.at >= REQUEST_LIMIT_MS;
+    const isEdited = localEdits.anyInFlight() || localEdits.seq() !== start.seq;
+    if (isLate || isEdited || this.lastChangeAt >= start.at - PAGE_RACE_MS) this.requestRefresh?.();
+  }
+
+  /** Called when live changes that can move work items are applied; the first event came at `since`. */
+  noteChanges(since: number) {
+    this.lastChangeAt = Date.now();
+    if (this.lastPageAt >= since - PAGE_RACE_MS) this.requestRefresh?.();
+  }
+
+  // ---- the user's own edits ----
+
+  /** Sends an edit. While live updates are in use, one at a time per work item, and the queue reverts a failed one. */
+  async patch(workspaceSlug: string, projectId: string, issueId: string, data: Partial<TIssue>, before?: TIssue) {
+    const send = (payload: Partial<TIssue>) =>
+      this.store.issueService.patchIssue(workspaceSlug, projectId, issueId, payload);
+    if (!issueSyncQueue.shouldQueue(issueId)) {
+      await issueSyncQueue.sendDirect(issueId, () => send(data));
+      return;
+    }
+    const rollback = (revert: Partial<TIssue>) => this.rollback(issueId, revert);
+    try {
+      await issueSyncQueue.enqueue({ issueId, data, confirmedBase: before, send, rollback });
+    } catch (error) {
+      // the before state of the caller may never have reached the server
+      throw new RevertedError(error);
+    }
+  }
+
+  /** Called before every change of the lists by the user. */
+  onLocalChange(issueId: string, updates: unknown[], issue: TIssue | undefined, before: TIssue | undefined) {
+    localEdits.touch(issueId);
+    if (!isLiveInUse()) return;
+    if (updates.length > 0) this.ownLoose.add(issueId);
+    const isUncertain = updates.length > 0 && (this.hasListValueGroups() || !this.hasExactOrder());
+    // A work item that is not listed may be counted (a page that is not loaded) or not (a hidden sub work item, one
+    // that a colleague has archived). The store does not tell these apart, and its counts may be wrong now.
+    const isUnlisted = !!before && !this.isListed(issueId) && !isEqual(omit(issue, TEXT_KEYS), omit(before, TEXT_KEYS));
+    // the refresh waits until the edits have settled
+    if (isUncertain || isUnlisted) this.requestRefresh?.();
   }
 
   /** The pagination options with a page as large as the longest loaded list, if that is more than one page. */
@@ -199,14 +316,17 @@ export class LiveList {
     return LIST_VALUE_KEYS.has(this.store.issueGroupKey) || LIST_VALUE_KEYS.has(this.store.issueSubGroupKey);
   }
 
+  private hasExactOrder(): boolean {
+    return EXACT_ORDER_KEYS.has(this.store.orderByKey);
+  }
+
   /**
    * Whether the display options let the work item be in this list: sub work items can be hidden, and the calendar
-   * holds a range of dates. `keepSubIssue` skips the first check, for a sub work item the server did list.
+   * holds a range of dates.
    */
-  isListable(issue: TIssue, keepSubIssue: boolean): boolean {
+  isListable(issue: TIssue): boolean {
     const { issueFilterStore, paginationOptions } = this.store;
-    if (issue.parent_id && !keepSubIssue && issueFilterStore.issueFilters?.displayFilters?.sub_issue === false)
-      return false;
+    if (issue.parent_id && issueFilterStore.issueFilters?.displayFilters?.sub_issue === false) return false;
     const { after, before } = paginationOptions ?? {};
     if (!after || !before) return true;
     const date = issue.target_date?.slice(0, 10);
@@ -224,10 +344,10 @@ export class LiveList {
    * lists it belongs to. `before` is its last known state. `canMove` tells that the change may be one of groups.
    *
    * The counts come from the server and include work items on pages that are not loaded, so a count changes only
-   * when it is certain that the work item was, or was not, part of it. Returns false when something was left out
-   * for that reason; the caller then refetches the list.
+   * when it is certain that the work item was, or was not, part of it. Otherwise the caller refetches the list.
+   * Call trim() after the last change of a batch.
    */
-  applyChange(issueId: string, before: TIssue | undefined, after: TIssue | undefined, canMove: boolean): boolean {
+  applyChange(issueId: string, before: TIssue | undefined, after: TIssue | undefined, canMove: boolean): TApplied {
     const { store } = this;
     const listed = this.getListedPaths(issueId);
     const isListed = listed.length > 0;
@@ -278,6 +398,11 @@ export class LiveList {
     if (store.issueGroupKey && (isListed || isComplete))
       changes.set(ALL_ISSUES, Number(now.length > 0) - Number(previous.length > 0));
 
+    const incomplete = next.filter((path) => !this.isListComplete(path));
+    const { orderByKey } = store;
+    let isMoved =
+      added.length > 0 ||
+      (!!before && !!after && !!orderByKey && !isEqual(toJS(before[orderByKey]), toJS(after[orderByKey])));
     runInAction(() => {
       for (const path of removed)
         update(store, ["groupedIssueIds", ...path], (issueIds: string[] = []) => pull(issueIds, issueId));
@@ -289,12 +414,47 @@ export class LiveList {
       for (const path of listed.filter((item) => hasPath(next, item))) {
         const issueIds = get(store.groupedIssueIds, path) as string[];
         const sorted = store.issuesSortWithOrderBy(issueIds, store.orderBy);
-        if (!isEqual([...sorted], [...issueIds])) set(store, ["groupedIssueIds", ...path], sorted);
+        if (isEqual([...sorted], [...issueIds])) continue;
+        set(store, ["groupedIssueIds", ...path], sorted);
+        if (!this.ownLoose.has(issueId)) isMoved = true;
       }
       for (const [key, change] of changes)
         if (change !== 0) set(store.groupedIssueCount, [key], (store.groupedIssueCount[key] ?? 0) + change);
     });
-    return isCertain;
+    if (isMoved) {
+      this.ownLoose.delete(issueId);
+      this.moved.add(issueId);
+      if (incomplete.length > 0 && !this.hasExactOrder()) isCertain = false;
+      // the server's total of the board (see above) depends on the positions too
+      if (hasListValues) isCertain = false;
+    }
+    if (!isCertain) return hasListValues && after ? "check" : "wrong";
+    // the last card may have moved down without a trace here, when an open peek has stored its new order already
+    const isLast = (path: TPath) => (get(store.groupedIssueIds, path) as string[] | undefined)?.at(-1) === issueId;
+    const mayHaveMoved = canMove && isListed && !isMoved && !this.ownLoose.has(issueId);
+    return mayHaveMoved && incomplete.some(isLast) ? "check" : "exact";
+  }
+
+  /** Takes the cards that were moved to the end of a list with more pages out of it; they stay counted. */
+  trim() {
+    runInAction(() => {
+      for (const { path, issueIds } of this.getLoadedLists()) {
+        if (this.isListComplete(path)) continue;
+        const dropped = new Set<string>();
+        for (const id of [...issueIds].reverse()) {
+          if (this.ownLoose.has(id)) continue;
+          if (!this.moved.has(id)) break;
+          dropped.add(id);
+        }
+        if (dropped.size > 0)
+          set(
+            this.store,
+            ["groupedIssueIds", ...path],
+            issueIds.filter((id) => !dropped.has(id))
+          );
+      }
+    });
+    this.moved.clear();
   }
 
   /** Puts fields of a work item back (the last confirmed server state after a failed PATCH) and regroups it. */

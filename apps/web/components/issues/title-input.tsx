@@ -13,7 +13,7 @@ import type { TNameDescriptionLoader } from "@plane/types";
 // types
 import { cn } from "@plane/utils";
 import useDebounce from "@/hooks/use-debounce";
-import { unsavedInput } from "@/lib/live-events/unsaved-input";
+import { useLiveTitle } from "@/lib/live-events/use-live-input";
 import type { TIssueOperations } from "./issue-detail";
 // hooks
 
@@ -54,12 +54,13 @@ export const IssueTitleInput = observer(function IssueTitleInput(props: IssueTit
   const currentTitleRef = useRef(title);
   // hooks
   const debouncedValue = useDebounce(title, 1500);
+  const keepsTitle = useLiveTitle(issueId, title, value);
+  // typed since the last autosave
+  const hasUnsentText = () => hasUnsavedChanges.current && currentTitleRef.current.trim() !== debouncedValue.trim();
 
   useEffect(() => {
     if (value) {
-      // the saved title came back without its outer spaces: keep the one before the next word being typed
-      const isTyping = document.querySelector("#title-input")?.matches(":focus");
-      if (isTyping && value !== currentTitleRef.current && value === currentTitleRef.current.trim()) return;
+      if (keepsTitle(value, currentTitleRef.current, hasUnsentText())) return;
       setTitle(value);
       currentTitleRef.current = value;
       // Reset unsaved changes flag when value is set from props
@@ -67,21 +68,13 @@ export const IssueTitleInput = observer(function IssueTitleInput(props: IssueTit
     }
   }, [value]);
 
-  // live updates leave the title alone until it is saved
-  const isUnsaved = title.trim() !== (value ?? "").trim();
-  useEffect(() => {
-    if (!isUnsaved) return;
-    unsavedInput.hold(issueId, "name");
-    return () => unsavedInput.release(issueId, "name");
-  }, [isUnsaved, issueId]);
-
   useEffect(() => {
     const textarea = document.querySelector("#title-input");
     if (debouncedValue && debouncedValue !== value) {
       if (debouncedValue.trim().length > 0) {
         issueOperations.update(workspaceSlug, projectId, issueId, { name: debouncedValue }).finally(() => {
           setIsSubmitting("saved");
-          hasUnsavedChanges.current = false;
+          hasUnsavedChanges.current = hasUnsentText();
           if (textarea && !textarea.matches(":focus")) {
             const trimmedTitle = debouncedValue.trim();
             if (trimmedTitle !== title) setTitle(trimmedTitle);

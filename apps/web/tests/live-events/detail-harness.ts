@@ -61,28 +61,31 @@ export const makePeek = async (issue: Partial<TIssue> = {}) => {
       },
     },
   });
-  Object.assign(detail.comment, {
-    issueCommentService: {
-      getIssueComments: (_s: string, _p: string, _id: string, params: { created_at__gt?: string }) => {
-        calls.comments.push(params);
-        const after = params.created_at__gt ?? "";
-        return later(
-          remote.comments.filter(({ created_at }) => created_at > after),
-          delays.comments
-        );
-      },
-      createIssueComment: async (_s: string, _p: string, _id: string, data: TIssueComment) => {
-        remote.comments.push(data);
-        return data;
-      },
-      patchIssueComment: async (_s: string, _p: string, _id: string, id: string, data: Partial<TIssueComment>) => {
-        await later(undefined, 100);
-        remote.comments = remote.comments.map((comment) => (comment.id === id ? { ...comment, ...data } : comment));
-        return data;
-      },
-      deleteIssueComment: async (_s: string, _p: string, _id: string, id: string) => {
-        remote.comments = remote.comments.filter((comment) => comment.id !== id);
-      },
+  // the requests with a body are replaced below the service methods, which count them as local edits
+  const { issueCommentService } = detail.comment as unknown as { issueCommentService: object };
+  Object.assign(Reflect.get(board.applier, "detail"), { commentService: issueCommentService });
+  Object.assign(issueCommentService, {
+    getIssueComments: (_s: string, _p: string, _id: string, params: { created_at__gt?: string }) => {
+      calls.comments.push(params);
+      const after = params.created_at__gt ?? "";
+      return later(
+        remote.comments.filter(({ created_at }) => created_at > after),
+        delays.comments
+      );
+    },
+    createIssueComment: async (_s: string, _p: string, _id: string, data: TIssueComment) => {
+      remote.comments.push(data);
+      return data;
+    },
+    patch: async (url: string, data: Partial<TIssueComment>) => {
+      await later(undefined, 100);
+      remote.comments = remote.comments.map((comment) =>
+        url.endsWith(`/comments/${comment.id}/`) ? { ...comment, ...data } : comment
+      );
+      return { data };
+    },
+    deleteIssueComment: async (_s: string, _p: string, _id: string, id: string) => {
+      remote.comments = remote.comments.filter((comment) => comment.id !== id);
     },
   });
   Object.assign(detail.activity, { issueActivityService: { getIssueActivities: async () => [] } });
@@ -100,12 +103,10 @@ export const makePeek = async (issue: Partial<TIssue> = {}) => {
       listIssueRelations: () => later({ blocking: children(remote.relations.blocking) }, delays.lists),
     },
   });
-  Object.assign(detail.subscription, {
-    issueService: {
-      subscribeToIssueNotifications: async () => {
-        await later(undefined, 1000);
-        remote.subscribed = true;
-      },
+  Object.assign((detail.subscription as unknown as { issueService: object }).issueService, {
+    post: async () => {
+      await later(undefined, 1000);
+      remote.subscribed = true;
     },
   });
   await board.load();

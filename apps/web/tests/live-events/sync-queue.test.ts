@@ -119,6 +119,39 @@ describe("with live updates", () => {
     expect(localEdits.anyInFlight()).toBe(false);
   });
 
+  it("never merges a payload that skips the activity with one that does not", async () => {
+    const skipped = { description_html: "<p>migrated</p>", skip_activity: "true" } as Partial<TIssue>;
+    const edits = [edit({ name: "new" }), edit({ priority: "low" }), edit(skipped), edit({ priority: "high" })];
+    requests[0].resolve();
+    for (let sent = 1; sent < 4; sent++) {
+      await tick();
+      requests[sent].resolve();
+    }
+    await tick();
+    expect(requests.map(({ data }) => data)).toEqual([
+      { name: "new" },
+      { priority: "low" },
+      skipped,
+      { priority: "high" },
+    ]);
+    expect(edits.every(({ done, error }) => done && !error)).toBe(true);
+  });
+
+  it("a failure of one payload also drops its fields from every later one", async () => {
+    const skipped = { priority: "high", description_html: "<p>x</p>", skip_activity: "true" } as Partial<TIssue>;
+    const edits = [edit({ priority: "low" }), edit(skipped), edit({ priority: "urgent" })];
+    requests[0].reject(new Error("400"));
+    await tick();
+    expect(requests.map(({ data }) => data)).toEqual([
+      { priority: "low" },
+      { description_html: "<p>x</p>", skip_activity: "true" },
+    ]);
+    requests[1].resolve();
+    await tick();
+    expect(edits.every(({ done, error }) => done && !!error)).toBe(true);
+    expect(board.issueMap.getIssueById("t1")?.priority).toBe("none");
+  });
+
   it("a failure after a success keeps the success", async () => {
     edit({ state_id: "doing" });
     edit({ state_id: "done" });

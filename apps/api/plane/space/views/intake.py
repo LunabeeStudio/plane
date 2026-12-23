@@ -25,6 +25,7 @@ from plane.app.serializers import (
 )
 from plane.utils.content_validator import validate_html_content
 from plane.utils.issue_filters import issue_filters
+from plane.utils.live_events import publish_work_item_event
 from plane.bgtasks.issue_activities_task import issue_activity
 from plane.db.models.intake import SourceType
 
@@ -182,6 +183,7 @@ class IntakeIssuePublicViewSet(BaseViewSet):
             issue=issue,
             source=SourceType.IN_APP,
         )
+        publish_work_item_event(project_deploy_board.project_id, [issue.id], "intake", "created", request.user.id)
 
         serializer = IssueStateIntakeSerializer(issue)
         return Response(serializer.data, status=status.HTTP_200_OK)

@@ -224,6 +224,7 @@ class IntakeIssueListCreateAPIEndpoint(BaseAPIView):
             issue=issue,
             source=SourceType.IN_APP,
         )
+        publish_work_item_event(project_id, [issue.id], "intake", "created", request.user.id)
         # Create an Issue Activity
         issue_activity.delay(
             type="issue.activity.created",

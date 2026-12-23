@@ -21,6 +21,7 @@ import { IssueDetailRoot } from "@/components/issues/issue-detail";
 // hooks
 import { useIssueDetail } from "@/hooks/store/use-issue-detail";
 import { useProject } from "@/hooks/store/use-project";
+import { useLiveWorkItems } from "@/lib/live-events/use-live-work-items";
 import type { Route } from "./+types/page";
 
 function ArchivedIssueDetailsPage({ params }: Route.ComponentProps) {
@@ -36,6 +37,8 @@ function ArchivedIssueDetailsPage({ params }: Route.ComponentProps) {
   } = useIssueDetail();
 
   const { getProjectById } = useProject();
+  // live work item updates, as the project layout does not wrap the archives
+  useLiveWorkItems(workspaceSlug, projectId);
 
   const { isLoading } = useSWR(`ARCHIVED_ISSUE_DETAIL_${workspaceSlug}_${projectId}_${archivedIssueId}`, () =>
     fetchIssue(workspaceSlug, projectId, archivedIssueId)

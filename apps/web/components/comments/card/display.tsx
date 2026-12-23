@@ -24,6 +24,7 @@ import { CommentReactions } from "../comment-reaction";
 import { CommentCardEditForm } from "./edit-form";
 import { EmojiReactionButton, EmojiReactionPicker } from "@plane/blocks/emoji-reaction";
 import { useMember } from "@/hooks/store/use-member";
+import { useLiveReadOnlyText } from "@/lib/live-events/use-live-input";
 
 export type TCommentCardDisplayProps = {
   activityOperations: TCommentsOperations;
@@ -73,6 +74,8 @@ export const CommentCardDisplay = observer(function CommentCardDisplay(props: TC
   const avatarUrl = userDetails?.avatar_url ?? comment?.actor_detail?.avatar_url;
 
   const userReactions = activityOperations.userReactions(comment.id);
+
+  useLiveReadOnlyText(readOnlyEditorRef, comment.comment_html);
 
   // navigation
   const pathname = usePathname();

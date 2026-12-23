@@ -29,7 +29,7 @@ const GROUP_FIELDS: Record<string, keyof TIssue> = {
   assignees: "assignee_ids",
 };
 
-const groupsOf = (issue: TIssue, groupBy: string): string[] => {
+export const groupsOf = (issue: TIssue, groupBy: string): string[] => {
   const value = issue[GROUP_FIELDS[groupBy]] as string | string[] | null;
   if (Array.isArray(value)) return value.length > 0 ? value : ["None"];
   return [value ?? "None"];
@@ -54,6 +54,8 @@ export const makeIssue = (id: string, data: Partial<TIssue> = {}): TIssue =>
     updated_at: "2026-01-01T00:00:00Z",
     ...data,
   }) as TIssue;
+
+const PRIORITIES = ["urgent", "high", "medium", "low", "none"];
 
 const LIST_FIELDS = ["label_ids", "assignee_ids", "module_ids"] as const;
 const hasListValues = (groupBy?: string | null) =>
@@ -131,11 +133,19 @@ export class FakeServer {
     this.gates = undefined;
   }
 
+  /** like order_issue_queryset and the paginators: empty values last, and the newest first among equal ones */
+  private compare(a: TIssue, b: TIssue): number {
+    const orderBy = this.display.order_by;
+    if (orderBy === "-priority") return PRIORITIES.indexOf(a.priority!) - PRIORITIES.indexOf(b.priority!);
+    if (orderBy === "target_date") return (a.target_date ?? "9999").localeCompare(b.target_date ?? "9999");
+    return a.sort_order - b.sort_order;
+  }
+
   visible(): TIssue[] {
     return [...this.issues.values()]
       .filter((issue) => !issue.archived_at && this.scope(issue))
       .filter((issue) => this.display.sub_issue !== false || !issue.parent_id)
-      .sort((a, b) => a.sort_order - b.sort_order);
+      .sort((a, b) => this.compare(a, b) || Date.parse(b.created_at) - Date.parse(a.created_at));
   }
 
   private respond(params: TParams): TIssuesResponse {
@@ -182,7 +192,7 @@ export class FakeServer {
   }
 
   service = {
-    getIssues: vi.fn(async (_slug: string, _projectId: string, params: TParams) => {
+    getIssues: vi.fn(async (_slug: string, _projectId: string, params: TParams, _config?: { signal: AbortSignal }) => {
       this.listCalls.push(params);
       const response = this.respond(params);
       if (this.gates) await new Promise<void>((resolve) => this.gates!.push(resolve));
@@ -200,6 +210,7 @@ export class FakeServer {
       }
     ),
     patchIssue: vi.fn(async (_slug: string, _projectId: string, id: string, data: Partial<TIssue>) => {
+      if (!this.issues.has(id) || this.issues.get(id)?.archived_at) throw { error: "Issue not found" };
       this.set(id, data);
     }),
     deleteIssue: vi.fn(async (_slug: string, _projectId: string, id: string) => {

@@ -47,9 +47,8 @@ import {
 import type { IBaseIssueFilterStore } from "./issue-filter-helper.store";
 
 // live updates
-import { LiveList } from "@/lib/live-events/list-patch";
+import { LiveList, RevertedError } from "@/lib/live-events/list-patch";
 import { localEdits } from "@/lib/live-events/local-edits";
-import { issueSyncQueue } from "@/lib/live-events/issue-sync-queue";
 import { trackArchiveService, trackIssueService, trackModuleService } from "@/lib/live-events/tracked-services";
 
 export type TIssueDisplayFilterOptions = Exclude<TIssueGroupByOptions, null> | "target_date";
@@ -445,7 +444,7 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
    */
   getNextCursor = (groupId: string | undefined, subGroupId: string | undefined): string | undefined => {
     const groupedIssues = this.getIssueIds(groupId, subGroupId) ?? [];
-    const currentIssueCount = groupedIssues.length;
+    const currentIssueCount = groupedIssues.length - this.live.onPageStart(groupId, subGroupId);
 
     if (!this.paginationOptions) return;
 
@@ -510,9 +509,9 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
    * @param subGroupId
    */
   onfetchNexIssues(issuesResponse: TIssuesResponse, groupId?: string, subGroupId?: string) {
-    this.live.onNextPage();
     // Process the Issue Response to get the following data from it
     const { issueList, groupedIssues, groupedIssueCount } = this.processIssueResponse(issuesResponse);
+    this.live.onNextPage(issueList, groupId, subGroupId);
 
     // The Issue list is added to the main Issue Map
     this.rootIssueStore.issues.addIssue(issueList);
@@ -578,7 +577,6 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
     const issueBeforeUpdate = clone(this.rootIssueStore.issues.getIssueById(issueId));
     // the edit is in flight until the PATCH settles (live reads of it are stale until then)
     const endLocalEdit = localEdits.begin(issueId);
-    let isQueued = false;
     try {
       // Update the Respective Stores
       this.rootIssueStore.issues.updateIssue(issueId, data);
@@ -593,19 +591,13 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
         ...data,
       } as TIssue);
 
-      // call API to update the issue: one request at a time while live updates are in use. The queue then also
-      // reverts a failed edit, because the before state here may never have reached the server.
-      isQueued = issueSyncQueue.shouldQueue(issueId);
-      const send = (payload: Partial<TIssue>) =>
-        this.issueService.patchIssue(workspaceSlug, projectId, issueId, payload);
-      const rollback = (revert: Partial<TIssue>) => this.live.rollback(issueId, revert);
-      if (isQueued) await issueSyncQueue.enqueue({ issueId, data, confirmedBase: issueBeforeUpdate, send, rollback });
-      else await issueSyncQueue.sendDirect(issueId, () => send(data));
+      // call API to update the issue
+      await this.live.patch(workspaceSlug, projectId, issueId, data, issueBeforeUpdate);
 
       // call fetch Parent Stats
       this.fetchParentStats(workspaceSlug, projectId);
     } catch (error) {
-      if (isQueued) throw error;
+      if (error instanceof RevertedError) throw error.cause;
       // If errored out update store again to revert the change
       this.rootIssueStore.issues.updateIssue(issueId, issueBeforeUpdate ?? {});
       this.updateIssueList(issueBeforeUpdate, { ...issueBeforeUpdate, ...data } as TIssue);
@@ -1240,8 +1232,6 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
     // get Issue ID from one of the issue objects
     const issueId = issue?.id ?? issueBeforeUpdate?.id;
     if (!issueId) return;
-    // a local list change (ignored for the live applier's own applies)
-    localEdits.touch(issueId);
 
     // Get display filters to check if 'Show sub Work items' is enabled - Do not add Work item to main list if disabled.
     const isShowWorkItemsEnabled = this.issueFilterStore.issueFilters?.displayFilters?.sub_issue ?? false;
@@ -1249,6 +1239,7 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
     // get issueUpdates from another method by passing down the three arguments
     // issueUpdates is nothing but an array of objects that contain the path of the issueId list that need updating and also the action that needs to be performed at the path
     const issueUpdates = this.getUpdateDetails(issue, issueBeforeUpdate, action);
+    this.live.onLocalChange(issueId, issueUpdates, issue, issueBeforeUpdate);
     const accumulatedUpdatesForCount = {};
     runInAction(() => {
       // The issueUpdates

@@ -9,10 +9,10 @@ import { action, makeObservable, observable, runInAction } from "mobx";
 // services
 import type { EIssueServiceType } from "@plane/types";
 import { IssueService } from "@/services/issue/issue.service";
+// live updates
+import { trackSubscriptionService } from "@/lib/live-events/tracked-detail-services";
 // types
 import type { IIssueDetail } from "./root.store";
-// live updates
-import { localEdits } from "@/lib/live-events/local-edits";
 export interface IIssueSubscriptionStoreActions {
   addSubscription: (issueId: string, isSubscribed: boolean | undefined | null) => void;
   fetchSubscriptions: (workspaceSlug: string, projectId: string, issueId: string) => Promise<boolean>;
@@ -48,7 +48,7 @@ export class IssueSubscriptionStore implements IIssueSubscriptionStore {
     // root store
     this.rootIssueDetail = rootStore;
     // services
-    this.issueService = new IssueService(serviceType);
+    this.issueService = trackSubscriptionService(new IssueService(serviceType));
   }
 
   // helper methods
@@ -87,10 +87,7 @@ export class IssueSubscriptionStore implements IIssueSubscriptionStore {
         set(this.subscriptionMap, [issueId, currentUserId], true);
       });
 
-      await localEdits.during(
-        issueId,
-        this.issueService.subscribeToIssueNotifications(workspaceSlug, projectId, issueId)
-      );
+      await this.issueService.subscribeToIssueNotifications(workspaceSlug, projectId, issueId);
     } catch (error) {
       this.fetchSubscriptions(workspaceSlug, projectId, issueId);
       throw error;
@@ -106,10 +103,7 @@ export class IssueSubscriptionStore implements IIssueSubscriptionStore {
         set(this.subscriptionMap, [issueId, currentUserId], false);
       });
 
-      await localEdits.during(
-        issueId,
-        this.issueService.unsubscribeFromIssueNotifications(workspaceSlug, projectId, issueId)
-      );
+      await this.issueService.unsubscribeFromIssueNotifications(workspaceSlug, projectId, issueId);
     } catch (error) {
       this.fetchSubscriptions(workspaceSlug, projectId, issueId);
       throw error;

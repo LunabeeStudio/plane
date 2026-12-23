@@ -278,6 +278,7 @@ class IntakeIssueViewSet(BaseViewSet):
                 issue_id=serializer.data["id"],
                 source=SourceType.IN_APP,
             )
+            publish_work_item_event(project_id, [serializer.data["id"]], "intake", "created", request.user.id)
             # Create an Issue Activity
             issue_activity.delay(
                 type="issue.activity.created",

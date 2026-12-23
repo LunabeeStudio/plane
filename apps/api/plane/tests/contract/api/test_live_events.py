@@ -142,6 +142,17 @@ def test_intake_work_item_edit_is_published_after_the_write(
     assert names[-1] == "After"
 
 
+def test_new_intake_item_is_published_once_it_is_in_the_intake(api_key_client, base, live_events, live_project):
+    Intake.objects.create(name="Intake", project=live_project, is_default=True)
+    live_events.probe = lambda: IntakeIssue.objects.filter(project=live_project).count()
+
+    ok(api_key_client.post(f"{base}/intake-issues/", {"issue": {"name": "New"}}, format="json"))
+
+    [in_intake] = [n for e, n in zip(live_events.events, live_events.seen) if e["kind"] == "intake"]
+    assert in_intake == 1
+    assert live_events.ids("intake", "created") == {str(IntakeIssue.objects.get(project=live_project).issue_id)}
+
+
 def test_disabled_publishes_nothing(api_key_client, base, live_events, live_states, monkeypatch):
     monkeypatch.delenv("LIVE_EVENTS_ENABLED")
 

@@ -20,7 +20,7 @@ type TChanges<T> = {
   [K in keyof T]?: T[K] extends (...args: infer A) => Promise<unknown> ? (...args: A) => string | string[] : never;
 };
 
-const track = <T extends object>(service: T, changes: TChanges<T>): T => {
+export const track = <T extends object>(service: T, changes: TChanges<T>): T => {
   for (const name of Object.keys(changes) as (keyof T)[]) {
     const request = service[name] as (...args: unknown[]) => Promise<unknown>;
     const changedBy = changes[name] as (...args: unknown[]) => string | string[];
@@ -31,7 +31,7 @@ const track = <T extends object>(service: T, changes: TChanges<T>): T => {
 };
 
 /** a work item that is being created: its id is not known yet, except the temporary one of a quick add */
-const NEW_ISSUE = "new-work-item";
+export const NEW_ISSUE = "new-work-item";
 
 export const trackIssueService = (service: IssueService) =>
   track(service, {

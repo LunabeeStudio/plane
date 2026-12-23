@@ -15,5 +15,12 @@ export default defineConfig({
     // Node would load its CommonJS build, which brings a second prosemirror-state; the editor needs a single one
     server: { deps: { inline: ["prosemirror-codemark"] } },
   },
-  resolve: { mainFields: ["module", "main"], alias: [{ find: /^@\//, replacement: `${path.resolve(__dirname)}/` }] },
+  resolve: {
+    mainFields: ["module", "main"],
+    alias: [
+      { find: /^@\//, replacement: `${path.resolve(__dirname)}/` },
+      // as in vite.config.ts
+      { find: "next/navigation", replacement: path.resolve(__dirname, "app/compat/next/navigation.ts") },
+    ],
+  },
 });
