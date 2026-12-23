@@ -104,9 +104,14 @@ const pump = async (issueId: string, entry: TEntry) => {
       entry.confirmed = { ...entry.confirmed, ...pickFields(batch.data, fields) };
       batch.waiters.forEach((waiter) => (waiter.failure ? waiter.reject(waiter.failure.error) : waiter.resolve()));
     } catch (error) {
-      entry.pending = entry.pending.flatMap((pending) => withoutFields(pending, fields, error));
+      let reverted = fields;
+      if (skipOf(batch.data)) {
+        // not the user's edit: the edits waiting behind it are still sent, and stay on screen
+        const waiting = new Set(entry.pending.flatMap(({ data }) => fieldsOf(data)));
+        reverted = fields.filter((key) => !waiting.has(key));
+      } else entry.pending = entry.pending.flatMap((pending) => withoutFields(pending, fields, error));
       try {
-        entry.rollback(pickFields(entry.confirmed, fields));
+        if (reverted.length > 0) entry.rollback(pickFields(entry.confirmed, reverted));
       } catch (rollbackError) {
         console.error("work item rollback failed", rollbackError);
       }

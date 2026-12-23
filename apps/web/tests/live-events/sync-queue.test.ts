@@ -152,6 +152,24 @@ describe("with live updates", () => {
     expect(board.issueMap.getIssueById("t1")?.priority).toBe("none");
   });
 
+  it("a failure of a payload that skips the activity does not take the user's edit with it", async () => {
+    const before = board.issueMap.getIssueById("t1")!.priority;
+    const automatic = edit({
+      description_html: "<p>ids</p>",
+      priority: "low",
+      skip_activity: "true",
+    } as Partial<TIssue>);
+    const typed = edit({ description_html: "<p>typed</p>" });
+    requests[0].reject(new Error("502"));
+    await tick();
+    expect(automatic.error).toBeTruthy();
+    expect(requests[1].data).toEqual({ description_html: "<p>typed</p>" });
+    expect(board.issueMap.getIssueById("t1")).toMatchObject({ description_html: "<p>typed</p>", priority: before });
+    requests[1].resolve();
+    await tick();
+    expect(typed).toEqual({ error: undefined, done: true });
+  });
+
   it("a failure after a success keeps the success", async () => {
     edit({ state_id: "doing" });
     edit({ state_id: "done" });
