@@ -105,3 +105,13 @@ New backend models and endpoints go in the `plane.lunabee` Django app, with thei
 - **Shared packages** (`packages/`): `editor` (rich text editor), `types`, `constants`, `utils`, `services`, `i18n`. Before styling, read `packages/tailwind-config/AGENTS.md` (canvas, surface and layer tokens)
 
 Frontend tests use Vitest: `pnpm --filter=<package> test`, e.g. `web`, `live`, `@plane/editor`.
+
+<!-- lb-board -->
+
+## Board
+
+Tickets live on a Plane board. Before you work on a ticket or open a pull request, read
+[.lunabee/board/BOARD.md](.lunabee/board/BOARD.md) and follow it: name the ticket key (`PLN-12`) in the branch or
+PR title, claim the ticket before changing it, never move a card yourself.
+
+<!-- /lb-board -->
