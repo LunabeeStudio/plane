@@ -31,7 +31,12 @@ export type IssueTitleInputProps = {
   readOnlyClassName?: string;
 };
 
-export const IssueTitleInput = observer(function IssueTitleInput(props: IssueTitleInputProps) {
+/** One input per work item: a title still being typed is saved to its own work item, never to the next one shown. */
+export function IssueTitleInput(props: IssueTitleInputProps) {
+  return <TitleInput key={props.issueId} {...props} />;
+}
+
+const TitleInput = observer(function TitleInput(props: IssueTitleInputProps) {
   const {
     disabled,
     value,

@@ -5,7 +5,7 @@
  */
 
 // @vitest-environment happy-dom
-import { act, createElement } from "react";
+import { act, createElement, useState } from "react";
 import type { ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
@@ -114,8 +114,9 @@ const SETTLED_MS = 12_000;
 let clock = Date.UTC(2028, 0, 1);
 let cleanups: (() => void)[] = [];
 
-const open = async (issue: Partial<TIssue> = {}, disabled = false) => {
+const open = async (issue: Partial<TIssue> = {}, disabled = false, isFirstSaveFailing = false) => {
   const p = await makePeek(issue);
+  if (isFirstSaveFailing) p.server.service.patchIssue.mockRejectedValueOnce({ error: "502" });
   const editorRef: { current: EditorRefApi | null } = { current: null };
   const update = async (_slug: string, _projectId: string, id: string, data: Partial<TIssue>) =>
     // like the peek: the error ends in a toast
@@ -360,6 +361,22 @@ describe("the description", () => {
     expect(p.saved().description_html).toContain("mine");
   });
 
+  it.each(["connected", "idle"])(
+    "does not send back block ids the editor added, over a newer text (%s)",
+    async (state) => {
+      live.state = state;
+      const p = await open({ description_html: "<p>old</p>" }, false, true);
+      // the failed save is not repeated in a loop
+      expect(p.server.service.patchIssue).toHaveBeenCalledTimes(1);
+      await p.remoteChange({ description_html: "<p>theirs</p>" });
+      await wait(SETTLED_MS);
+      if (state === "connected") expect(p.editorText()).toBe("theirs");
+      await p.close();
+      await wait(SETTLED_MS);
+      expect(p.saved().description_html).toContain("theirs");
+    }
+  );
+
   it("does not change the editor without live updates", async () => {
     const p = await open();
     live.state = "idle";
@@ -371,6 +388,38 @@ describe("the description", () => {
 });
 
 describe("the title", () => {
+  it.each(["connected", "idle"])("is saved to its own work item when another one is shown (%s)", async (state) => {
+    live.state = state;
+    const p = await open();
+    await p.close();
+    const update = vi.fn(async () => {});
+    let show = (_id: string) => {};
+    const Pane = () => {
+      const [id, setId] = useState("A");
+      show = setId;
+      return createElement(IssueTitleInput, {
+        workspaceSlug: "ws",
+        projectId: PROJECT,
+        issueId: id,
+        value: `Title ${id}`,
+        isSubmitting: "saved",
+        setIsSubmitting: () => {},
+        issueOperations: { update } as unknown as ComponentProps<typeof IssueTitleInput>["issueOperations"],
+      });
+    };
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    await act(async () => root.render(createElement(Pane)));
+    await p.typeTitle("Title A edited");
+    await wait(500);
+    await act(async () => show("B"));
+    expect(p.textarea().value).toBe("Title B");
+    await wait(SETTLED_MS);
+    expect(update.mock.calls).toEqual([["ws", PROJECT, "A", { name: "Title A edited" }]]);
+    await act(async () => root.unmount());
+  });
+
   it("keeps and saves the user's title when a live update arrives while typing", async () => {
     const p = await open();
     await p.typeTitle("mine");

@@ -197,6 +197,8 @@ export const DescriptionInput = observer(function DescriptionInput(props: Props)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const debouncedFormSave = useCallback(
     debounce(async () => {
+      // a newer text has replaced the change
+      if (!hasUnsavedChanges.current && !live.hasUnsentText()) return setIsSubmitting("submitted");
       handleSubmit(handleDescriptionFormSubmit)()
         .catch((error) => console.error(`Failed to save description for ${entityId}:`, error))
         .finally(() => {
@@ -251,7 +253,7 @@ export const DescriptionInput = observer(function DescriptionInput(props: Props)
           projectId={projectId}
           dragDropEnabled
           onChange={(description_json, description_html, options) => {
-            if (!live.onEdit(description_html, lastSavedContent.current)) return;
+            if (!live.onEdit(description_html, lastSavedContent.current, options?.isMigrationUpdate)) return;
             setIsSubmitting("submitting");
             onChange(description_html);
             setValue("isMigrationUpdate", !!options?.isMigrationUpdate);

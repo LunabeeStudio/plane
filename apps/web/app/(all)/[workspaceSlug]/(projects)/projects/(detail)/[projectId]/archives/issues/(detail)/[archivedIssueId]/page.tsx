@@ -38,7 +38,7 @@ function ArchivedIssueDetailsPage({ params }: Route.ComponentProps) {
 
   const { getProjectById } = useProject();
   // live work item updates, as the project layout does not wrap the archives
-  useLiveWorkItems(workspaceSlug, projectId);
+  useLiveWorkItems(workspaceSlug, projectId, { pageIssueId: archivedIssueId });
 
   const { isLoading } = useSWR(`ARCHIVED_ISSUE_DETAIL_${workspaceSlug}_${projectId}_${archivedIssueId}`, () =>
     fetchIssue(workspaceSlug, projectId, archivedIssueId)

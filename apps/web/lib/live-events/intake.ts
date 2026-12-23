@@ -16,7 +16,7 @@ import { isNotFoundError } from "./apply";
 import type { ILiveApplierDeps } from "./apply";
 import { FailedReads } from "./failed-reads";
 import { startRead } from "./guarded-read";
-import { localEdits } from "./local-edits";
+import { localEdits, withLimit } from "./local-edits";
 import { NEW_ISSUE } from "./tracked-services";
 
 /** an intake list refresh (new intake items, full refreshes) waits this long, merged across a burst */
@@ -160,7 +160,7 @@ export class LiveIntake {
     const read = startRead();
     this.isReadingList = true;
     try {
-      const { results, ...info } = await this.inboxIssueService.list(workspaceSlug, projectId, query);
+      const { results, ...info } = await withLimit(this.inboxIssueService.list(workspaceSlug, projectId, query));
       this.failedReads.succeeded("list");
       if (!this.isOnScreen()) return;
       // the user loaded a page, another tab or filter, or created or deleted an item meanwhile

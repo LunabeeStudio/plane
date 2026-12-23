@@ -147,6 +147,21 @@ describe("a live refresh of the intake list", () => {
     expect(p.ids()).toContain("new");
   });
 
+  it("goes on after a read that never answers", async () => {
+    const p = await openIntake();
+    const service = Reflect.get(Reflect.get(p.applier, "intake"), "inboxIssueService") as { list: unknown };
+    const list = service.list;
+    const hanging = vi.fn(() => new Promise(() => {}));
+    service.list = hanging;
+    p.table.rows.unshift(makeRow("new"));
+    p.emit("new", CREATED);
+    await wait(2 * LIST_MS);
+    expect(hanging).toHaveBeenCalledTimes(1);
+    service.list = list;
+    await wait(70_000);
+    expect(p.inbox.inboxIssueIds).toContain("new");
+  });
+
   it("does not write over an edit made meanwhile", async () => {
     const p = await openIntake();
     p.table.delay = 1000;

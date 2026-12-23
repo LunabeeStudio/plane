@@ -31,6 +31,8 @@ export const useLiveDescription = (params: {
   // the text the editor shows, and a remote text that waits until the user leaves the editor
   const shownContent = useRef(normalizeDescription(initialValue));
   const waitingContent = useRef<string | undefined>(undefined);
+  // the text the editor added its block ids to by itself, see onEdit
+  const migratedContent = useRef<string | undefined>(undefined);
   const isUnsavedRef = useRef(false);
   const editCount = useRef(0);
   // the edit whose save is running
@@ -40,10 +42,18 @@ export const useLiveDescription = (params: {
   const isUnsaved = useCallback(() => isUnsavedRef.current, []);
   const hasUnsentText = useCallback(() => isUnsavedRef.current && savingEdit.current !== editCount.current, []);
 
-  /** The user changed the text. Returns false when there is nothing to save. */
-  const onEdit = (html: string, savedHtml: string): boolean => {
+  /**
+   * The text changed. Returns false when there is nothing to save. On opening, the editor adds missing block ids and
+   * reports that as a migration: it is saved once, but it is not the user's text, so anything newer replaces it.
+   */
+  const onEdit = (html: string, savedHtml: string, isMigration = false): boolean => {
     shownContent.current = html;
     if (html === savedHtml && !isUnsavedRef.current) return false;
+    if (isMigration && !isUnsavedRef.current) {
+      migratedContent.current = savedHtml;
+      return true;
+    }
+    migratedContent.current = undefined;
     isUnsavedRef.current = true;
     editCount.current += 1;
     waitingContent.current = undefined;
@@ -82,6 +92,7 @@ export const useLiveDescription = (params: {
     const isInEditor = document.getElementById(`editor-container-${entityId}`)?.contains(document.activeElement);
     if (isInEditor && document.hasFocus() && !isReadOnly) return;
     waitingContent.current = undefined;
+    migratedContent.current = undefined;
     shownContent.current = html;
     editorRef.current.setEditorValue(html);
   }, [editorRef, entityId, isReadOnly]);
@@ -90,7 +101,9 @@ export const useLiveDescription = (params: {
     const html = normalizeDescription(initialValue);
     if (!editorRef.current) shownContent.current = html; // the editor starts with it
     if (!isLiveInUse() || isUnsavedRef.current) return;
-    waitingContent.current = html === shownContent.current ? undefined : html;
+    // a failed save of the block ids brings the text without them back, which is the text on screen
+    const isShown = html === shownContent.current || html === migratedContent.current;
+    waitingContent.current = isShown ? undefined : html;
     showWaitingContent();
   }, [editorRef, initialValue, showWaitingContent]);
 
