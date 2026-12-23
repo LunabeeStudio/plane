@@ -10,7 +10,7 @@ import { IconPill } from "@makeplane/propel/components/pill";
 import { Tooltip } from "@makeplane/propel/components/tooltip";
 
 export type WorkItemPropertyIconChipProps = {
-  /** The property glyph, e.g. `BlockingOutline`; rendered at the chip's icon size. */
+  /** The property glyph, e.g. `NoEntryIcon`; rendered at the chip's icon size. */
   icon: React.ComponentProps<typeof Icon>["icon"];
   /** Translated tooltip and accessible name, e.g. "Blocked". */
   label: string;

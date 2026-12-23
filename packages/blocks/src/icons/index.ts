@@ -10,6 +10,7 @@ export type { TIssuePriorities } from "./priority-icon";
 export type { CycleGroup, TCycleGroups } from "./cycle/helper";
 export type { IntakeStateGroup, StateGroup, StateIconSize } from "./state/helper";
 export { BlockedIcon } from "./blocked-icon";
+export { NoEntryIcon } from "./no-entry-icon";
 export { BlockerIcon } from "./blocker-icon";
 export { AccentureLogo } from "./brand/accenture-logo";
 export { DolbyLogo } from "./brand/dolby-logo";

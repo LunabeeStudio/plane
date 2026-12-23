@@ -12,7 +12,6 @@ import scrollIntoView from "smooth-scroll-into-view-if-needed";
 import type { FC } from "react";
 import {
   AttachOutline,
-  BlockingOutline,
   CalendarOutline,
   CyclesOutline,
   DueDateOutline,
@@ -31,7 +30,7 @@ import { Avatar } from "@makeplane/propel/components/avatar";
 import { EIconSize, ISSUE_PRIORITIES, STATE_GROUPS } from "@plane/constants";
 import { Logo } from "@plane/blocks/emoji-icon-picker";
 import type { ISvgIcons } from "@plane/blocks/icons";
-import { CycleGroupIcon, PriorityIcon, StateGroupIcon } from "@plane/blocks/icons";
+import { CycleGroupIcon, NoEntryIcon, PriorityIcon, StateGroupIcon } from "@plane/blocks/icons";
 import type {
   GroupByColumnTypes,
   IGroupByColumn,
@@ -863,7 +862,7 @@ export const SpreadSheetPropertyIconMap: Record<string, FC<ISvgIcons>> = {
   Link2: LinkOutline,
   Paperclip: AttachOutline,
   LayersIcon: WorkItemsOutline,
-  BlockedIcon: BlockingOutline,
+  BlockedIcon: NoEntryIcon,
 };
 
 export const SPREADSHEET_COLUMNS: { [key in keyof IIssueDisplayProperties]: TSpreadsheetColumn } = {

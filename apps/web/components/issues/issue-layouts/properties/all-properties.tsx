@@ -13,7 +13,6 @@ import { useParams } from "next/navigation";
 import {
   AssigneeOutline,
   AttachOutline,
-  BlockingOutline,
   CyclesOutline,
   DueDateOutline,
   EstimateOutline,
@@ -25,7 +24,7 @@ import {
 // i18n
 import { useTranslation } from "@plane/i18n";
 import { Icon } from "@makeplane/propel/components/icon";
-import { LabelPropertyIcon, PriorityIcon, StateGroupIcon } from "@plane/blocks/icons";
+import { LabelPropertyIcon, NoEntryIcon, PriorityIcon, StateGroupIcon } from "@plane/blocks/icons";
 import type { DateRangeValue } from "@plane/blocks/property-select";
 import { DateRangeSelect, DateSelect } from "@plane/blocks/property-select";
 import type { WorkItemPropertyEntry } from "@plane/blocks/work-item-properties";
@@ -547,7 +546,7 @@ export const IssueProperties = observer(function IssueProperties(props: IIssuePr
       hidePriority: getWorkItemPropertyHidePriority("blocked"),
       chip: (
         <WorkItemPropertyIconChip
-          icon={BlockingOutline}
+          icon={NoEntryIcon}
           label={t("issue.display.properties.blocked")}
           tooltipDisabled={isMobile}
           onFocus={handleEventPropagation}
@@ -559,7 +558,7 @@ export const IssueProperties = observer(function IssueProperties(props: IIssuePr
         />
       ),
       menuRow: {
-        icon: <Icon icon={BlockingOutline} />,
+        icon: <Icon icon={NoEntryIcon} />,
         label: t("issue.display.properties.blocked"),
         onSelect: () => router.push(workItemLink),
       },
