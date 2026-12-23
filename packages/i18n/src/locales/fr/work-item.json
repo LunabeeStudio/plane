@@ -3,6 +3,7 @@
     "label": "{count, plural, one {Élément de travail} other {Éléments de travail}}",
     "all": "Tous les éléments de travail",
     "edit": "Modifier l’élément de travail",
+    "open_github_pull_request": "Ouvrir la pull request GitHub",
     "properties_overflow": {
       "trigger_aria_label": "{count, plural, one {# propriété supplémentaire} many {# propriétés supplémentaires} other {# propriétés supplémentaires}}",
       "label_overflow_indicator": "{count, plural, one {+# étiquette} many {+# étiquettes} other {+# étiquettes}}"

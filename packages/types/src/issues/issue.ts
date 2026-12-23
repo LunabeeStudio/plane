@@ -59,6 +59,8 @@ export type TBaseIssue = {
   link_count: number;
   /** blocked by a work item that is not completed or cancelled; missing where the API does not compute it */
   is_blocked?: boolean;
+  /** Set when exactly one of the links is a GitHub pull request. Missing from responses that do not compute it. */
+  github_pr_url?: string | null;
 
   project_id: string | null;
   parent_id: string | null;

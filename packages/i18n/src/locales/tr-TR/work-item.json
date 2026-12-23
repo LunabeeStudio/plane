@@ -3,6 +3,7 @@
     "label": "{count, plural, one {İş öğesi} other {İş öğeleri}}",
     "all": "Tüm İş Öğeleri",
     "edit": "İş öğesini düzenle",
+    "open_github_pull_request": "GitHub pull request'ini aç",
     "properties_overflow": {
       "trigger_aria_label": "{count, plural, one {# özellik daha} other {# özellik daha}}",
       "label_overflow_indicator": "{count, plural, one {+# etiket} other {+# etiket}}"

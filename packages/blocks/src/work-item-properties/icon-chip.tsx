@@ -10,26 +10,27 @@ import { IconPill } from "@makeplane/propel/components/pill";
 import { Tooltip } from "@makeplane/propel/components/tooltip";
 
 export type WorkItemPropertyIconChipProps = {
-  /** The property glyph, e.g. `NoEntryIcon`; rendered at the chip's icon size. */
   icon: React.ComponentProps<typeof Icon>["icon"];
-  /** Translated tooltip and accessible name, e.g. "Blocked". */
+  /** Translated action, e.g. "Open GitHub pull request". Tooltip and accessible name. */
   label: string;
   onClick: (event: React.MouseEvent<HTMLElement>) => void;
   onFocus?: (event: React.FocusEvent<HTMLElement>) => void;
+  /** `danger` for a warning, e.g. that the work item is blocked. */
+  tint?: React.ComponentProps<typeof Icon>["tint"];
   /** Hides the tooltip, e.g. on touch devices. */
   tooltipDisabled?: boolean;
 };
 
-/** An outlined icon-only chip for a warning flag of a work item, e.g. that it is blocked. */
+/** An icon-only chip that runs one action of a work item, the same height as the count chips. */
 export function WorkItemPropertyIconChip(props: WorkItemPropertyIconChipProps) {
-  const { icon, label, onClick, onFocus, tooltipDisabled = false } = props;
+  const { icon, label, onClick, onFocus, tint, tooltipDisabled = false } = props;
 
   return (
     <Tooltip label={label} disabled={tooltipDisabled}>
       <IconPill
         size="sm"
         aria-label={label}
-        icon={<Icon icon={icon} tint="danger" />}
+        icon={<Icon icon={icon} tint={tint} />}
         onClick={onClick}
         onFocus={onFocus}
       />

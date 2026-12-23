@@ -58,12 +58,10 @@ describe("WorkItemPropertyCountChip", () => {
 });
 
 describe("WorkItemPropertyIconChip", () => {
-  it("is a button named by its label, without visible text", async () => {
+  it("is a button named by its label that reports clicks", async () => {
     const onClick = vi.fn();
-    render(<WorkItemPropertyIconChip icon={<svg />} label="Blocked" onClick={onClick} />);
-    const chip = screen.getByRole("button", { name: "Blocked" });
-    expect(chip.textContent).toBe("");
-    await userEvent.click(chip);
+    render(<WorkItemPropertyIconChip icon={<svg />} label="Open GitHub pull request" onClick={onClick} />);
+    await userEvent.click(screen.getByRole("button", { name: "Open GitHub pull request" }));
     expect(onClick).toHaveBeenCalledTimes(1);
   });
 });

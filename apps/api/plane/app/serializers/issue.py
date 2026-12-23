@@ -806,6 +806,7 @@ class IssueSerializer(DynamicBaseSerializer):
     attachment_count = serializers.IntegerField(read_only=True)
     link_count = serializers.IntegerField(read_only=True)
     is_blocked = serializers.BooleanField(read_only=True)
+    github_pr_url = serializers.CharField(read_only=True)
 
     class Meta:
         model = Issue
@@ -834,6 +835,7 @@ class IssueSerializer(DynamicBaseSerializer):
             "attachment_count",
             "link_count",
             "is_blocked",
+            "github_pr_url",
             "is_draft",
             "archived_at",
         ]
@@ -895,6 +897,7 @@ class IssueListDetailSerializer(serializers.Serializer):
             "attachment_count": instance.attachment_count,
             "link_count": instance.link_count,
             "is_blocked": instance.is_blocked,
+            "github_pr_url": instance.github_pr_url,
         }
 
         # Handle expanded fields only when requested - using direct field access

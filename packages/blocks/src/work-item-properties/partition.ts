@@ -20,6 +20,7 @@ export const WORK_ITEM_PROPERTY_HIDE_ORDER = [
   "cycle",
   "modules",
   "estimate",
+  "github_pr",
   "sub_issue_count",
   "attachment_count",
   "link",

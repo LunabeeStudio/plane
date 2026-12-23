@@ -3,6 +3,7 @@
     "label": "{count, plural, one {작업 항목} other {작업 항목}}",
     "all": "모든 작업 항목",
     "edit": "작업 항목 편집",
+    "open_github_pull_request": "GitHub 풀 리퀘스트 열기",
     "properties_overflow": {
       "trigger_aria_label": "{count, plural, one {속성 #개 더 보기} other {속성 #개 더 보기}}",
       "label_overflow_indicator": "{count, plural, one {레이블 +#개} other {레이블 +#개}}"

@@ -44,6 +44,7 @@ class ViewIssueListSerializer(serializers.Serializer):
             "attachment_count": instance.attachment_count,
             "link_count": instance.link_count,
             "is_blocked": instance.is_blocked,
+            "github_pr_url": instance.github_pr_url,
             "is_draft": instance.is_draft,
             "archived_at": instance.archived_at,
             "state__group": instance.state.group if instance.state else None,

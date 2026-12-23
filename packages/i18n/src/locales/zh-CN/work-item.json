@@ -3,6 +3,7 @@
     "label": "{count, plural, one {工作项} other {工作项}}",
     "all": "所有工作项",
     "edit": "编辑工作项",
+    "open_github_pull_request": "打开 GitHub 拉取请求",
     "properties_overflow": {
       "trigger_aria_label": "{count, plural, one {另外 # 个属性} other {另外 # 个属性}}",
       "label_overflow_indicator": "{count, plural, one {+# 个标签} other {+# 个标签}}"

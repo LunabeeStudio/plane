@@ -6,6 +6,8 @@
 
 import { set } from "lodash-es";
 import { action, computed, makeObservable, observable, runInAction } from "mobx";
+// lib
+import { getGithubPrUrl } from "@/lib/github-pull-request";
 // services
 import type { TIssueLink, TIssueLinkMap, TIssueLinkIdMap, TIssueServiceType } from "@plane/types";
 import { IssueService } from "@/services/issue";
@@ -91,6 +93,17 @@ export class IssueLinkStore implements IIssueLinkStore {
     return this.linkMap[linkId] ?? undefined;
   };
 
+  private getGithubPrUrl = (issueId: string) =>
+    getGithubPrUrl((this.links[issueId] ?? []).map((linkId) => this.linkMap[linkId]));
+
+  /** After the URL of a link changed. */
+  private syncGithubPrUrl = (issueId: string) => {
+    const { issues } = this.rootIssueDetailStore.rootIssueStore;
+    const github_pr_url = this.getGithubPrUrl(issueId);
+    if ((issues.getIssueById(issueId)?.github_pr_url ?? null) !== github_pr_url)
+      issues.updateIssue(issueId, { github_pr_url });
+  };
+
   // actions
   addLinks = (issueId: string, links: TIssueLink[]) => {
     runInAction(() => {
@@ -115,6 +128,7 @@ export class IssueLinkStore implements IIssueLinkStore {
       this.links[issueId].push(response.id);
       this.rootIssueDetailStore.rootIssueStore.issues.updateIssue(issueId, {
         link_count: issueLinkCount + 1, // increment link count
+        github_pr_url: this.getGithubPrUrl(issueId),
       });
     });
     // fetching activity
@@ -135,6 +149,7 @@ export class IssueLinkStore implements IIssueLinkStore {
         Object.keys(data).forEach((key) => {
           set(this.linkMap, [linkId, key], data[key as keyof TIssueLink]);
         });
+        this.syncGithubPrUrl(issueId);
       });
 
       const response = await this.issueService.updateIssueLink(workspaceSlug, projectId, issueId, linkId, data);
@@ -148,6 +163,7 @@ export class IssueLinkStore implements IIssueLinkStore {
         Object.keys(initialData).forEach((key) => {
           set(this.linkMap, [linkId, key], initialData[key as keyof TIssueLink]);
         });
+        this.syncGithubPrUrl(issueId);
       });
       throw error;
     }
@@ -164,6 +180,7 @@ export class IssueLinkStore implements IIssueLinkStore {
         delete this.linkMap[linkId];
         this.rootIssueDetailStore.rootIssueStore.issues.updateIssue(issueId, {
           link_count: issueLinkCount - 1, // decrement link count
+          github_pr_url: this.getGithubPrUrl(issueId),
         });
       });
 
