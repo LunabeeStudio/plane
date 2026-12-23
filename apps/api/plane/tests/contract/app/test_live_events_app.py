@@ -23,7 +23,9 @@ from plane.db.models import (
     Label,
     Module,
     ModuleIssue,
+    ProjectMember,
     State,
+    WorkspaceMember,
 )
 from plane.settings.redis import redis_instance
 
@@ -105,6 +107,22 @@ class TestWorkItems:
 
         assert not Issue.objects.filter(pk__in=[child.id, grandchild.id]).exists()
         assert {str(parent.id), str(child.id), str(grandchild.id)} <= live_events.ids("issue", "deleted")
+
+    def test_delete_by_a_member_names_the_sub_issues_it_detaches(
+        self, session_client, base, live_events, make_issue, create_user, live_project
+    ):
+        ProjectMember.objects.filter(project=live_project, member=create_user).update(role=15)
+        WorkspaceMember.objects.filter(workspace=live_project.workspace, member=create_user).update(role=15)
+        parent = make_issue("Parent")
+        child = make_issue("Someone else's child", parent=parent)
+        Issue.objects.filter(pk=parent.id).update(created_by=create_user)
+        Issue.objects.filter(pk=child.id).update(created_by=None)
+
+        ok(session_client.delete(f"{base}/issues/{parent.id}/"))
+
+        assert Issue.objects.get(pk=child.id).parent_id is None
+        assert live_events.ids("issue", "updated") == {str(child.id)}
+        assert str(child.id) not in live_events.ids("issue", "deleted")
 
     def test_bulk_delete(self, session_client, base, live_events, make_issue):
         parent = make_issue("Parent")
