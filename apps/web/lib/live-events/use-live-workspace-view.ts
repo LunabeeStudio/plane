@@ -10,10 +10,13 @@ import { sortBy } from "lodash-es";
 import { useProject } from "@/hooks/store/use-project";
 import { useUser } from "@/hooks/store/user";
 import { StoreContext } from "@/lib/store-context";
+import type { RootStore } from "@/store/root.store";
 // local imports
-import { LiveWorkItemsApplier, listedIssueIds } from "./apply";
+import { COARSE_DEBOUNCE_MS, LiveWorkItemsApplier, listedIssueIds } from "./apply";
 import { buildApplierDeps, useWorkItemUnavailableNotice } from "./applier-deps";
 import { getLiveEventsClient } from "./client";
+import type { TLiveEvent } from "./client";
+import { refreshEstimateDefinitions } from "./metadata";
 
 /**
  * at most this many projects are subscribed for a workspace view (the hub allows 100 per socket).
@@ -36,13 +39,67 @@ export const pickWorkspaceViewProjects = (joined: string[], present: Set<string>
 };
 
 /**
+ * One request at a time, shared by the per-project appliers of a view. A caller asks COARSE_DEBOUNCE_MS after
+ * its event, so a request that has been running for longer may have been read before that event: the caller
+ * still joins it, and `onStale` is called when it ends so that the view is read once more.
+ */
+export const shareRequest = (run: () => Promise<unknown>, onStale: () => void) => {
+  let inflight: Promise<unknown> | undefined;
+  let startedAt = 0;
+  let stale = false;
+  return () => {
+    if (inflight) {
+      if (performance.now() - startedAt >= COARSE_DEBOUNCE_MS) stale = true;
+      return inflight;
+    }
+    startedAt = performance.now();
+    stale = false;
+    inflight = run().finally(() => {
+      inflight = undefined;
+      if (stale) onStale();
+    });
+    return inflight;
+  };
+};
+
+/**
+ * Refreshes the definitions a workspace view shows, after a resync of its projects. A refresh per project
+ * would be 5 requests for each of up to MAX_WORKSPACE_VIEW_PROJECTS projects.
+ *
+ * States, cycles and modules have a workspace endpoint: one request each. The workspace endpoints of labels
+ * and estimates are cached on the server for hours, and an edit does not always clear that cache, so these are
+ * read per project, only for the projects whose labels or estimates are on screen (list or open peek).
+ */
+export const refreshViewMetadata = async (root: RootStore, workspaceSlug: string) => {
+  const labelProjects = new Set<string>();
+  const estimateProjects = new Set<string>();
+  const ids = listedIssueIds(root.issue.workspaceIssues.groupedIssueIds);
+  const peekId = root.issue.issueDetail.peekIssue?.issueId;
+  if (peekId) ids.add(peekId);
+  for (const id of ids) {
+    const issue = root.issue.issues.getIssueById(id);
+    if (!issue?.project_id) continue;
+    if (issue.label_ids?.length) labelProjects.add(issue.project_id);
+    if (issue.estimate_point) estimateProjects.add(issue.project_id);
+  }
+  await Promise.all([
+    root.state.fetchWorkspaceStates(workspaceSlug),
+    root.cycle.fetchWorkspaceCycles(workspaceSlug),
+    root.module.fetchWorkspaceModules(workspaceSlug),
+    ...[...labelProjects].map((projectId) => root.label.fetchProjectLabels(workspaceSlug, projectId)),
+    ...[...estimateProjects].map((projectId) => refreshEstimateDefinitions(root, workspaceSlug, projectId)),
+  ]);
+};
+
+/**
  * keeps a workspace view (all, assigned, created, subscribed, or a saved workspace view) live.
  *
  * The workspace views route is outside the project layout, so useLiveWorkItems is not mounted there. This
  * hook subscribes to the user's joined projects in one subscribe frame (subscribeMany) and runs one
  * LiveWorkItemsApplier per project: each one applies its project's events to the workspace issues store
  * (and to an open peek), with the view's filter evaluated per work item. The appliers share one
- * list refetch, so a full refresh or a coarse view over several projects costs one request.
+ * list refetch, so a full refresh or a coarse view over several projects costs one request. A resync reaches
+ * every project at once: its definitions are shared as well (refreshViewMetadata).
  */
 export const useLiveWorkspaceView = (workspaceSlug: string | undefined, globalViewId: string | undefined) => {
   const root = useContext(StoreContext);
@@ -88,41 +145,52 @@ export const useLiveWorkspaceView = (workspaceSlug: string | undefined, globalVi
     const workspaceIssues = rootStore.issue.workspaceIssues;
     const workspaceFilter = rootStore.issue.workspaceIssuesFilter;
 
-    // one list refetch at a time for the whole view, shared by the per-project appliers
-    let inflight: Promise<unknown> | null = null;
-    const refetch = () => {
-      const viewId = latest.current.globalViewId;
-      if (!viewId) return Promise.resolve();
-      inflight ??= workspaceIssues.fetchIssuesWithExistingPagination(workspaceSlug, viewId, "mutation").finally(() => {
-        inflight = null;
-      });
-      return inflight;
+    // projects whose last project-wide event was a resync, not a definition change of their own
+    const resynced = new Set<string>();
+    const onEvent = (event: TLiveEvent) => {
+      if (event.type === "resync") resynced.add(event.project_id);
+      else if (event.type === "events" && event.full_refresh) resynced.delete(event.project_id);
+      appliers.get(event.project_id)?.handle(event);
     };
+    // one more full refresh after the usual debounce: any applier can run it, the requests are shared
+    const refreshAgain = () => onEvent({ type: "resync", project_id: projectIds[0] });
+
+    const refetchList = shareRequest(async () => {
+      const viewId = latest.current.globalViewId;
+      if (viewId) await workspaceIssues.fetchIssuesWithExistingPagination(workspaceSlug, viewId, "mutation");
+    }, refreshAgain);
+    let listRefetch: Promise<unknown> | undefined;
+    const refetch = () => (listRefetch = refetchList());
+    const refreshMetadata = shareRequest(async () => {
+      // after the list: its new work items may bring labels of projects that were not on screen
+      await listRefetch?.catch(() => undefined);
+      await refreshViewMetadata(rootStore, workspaceSlug);
+    }, refreshAgain);
 
     const appliers = new Map<string, LiveWorkItemsApplier>();
     for (const projectId of projectIds) {
+      const deps = buildApplierDeps(rootStore, {
+        workspaceSlug,
+        projectId,
+        getRoute: () => ({ globalViewId: latest.current.globalViewId }),
+        getCurrentUserId: () => latest.current.userId,
+        workspace: {
+          issues: workspaceIssues,
+          refetch,
+          getRichFilters: () => workspaceFilter.getIssueFilters(latest.current.globalViewId)?.richFilters,
+        },
+        onIssueUnavailable: notify,
+      });
       appliers.set(
         projectId,
-        new LiveWorkItemsApplier(
-          buildApplierDeps(rootStore, {
-            workspaceSlug,
-            projectId,
-            getRoute: () => ({ globalViewId: latest.current.globalViewId }),
-            getCurrentUserId: () => latest.current.userId,
-            workspace: {
-              issues: workspaceIssues,
-              refetch,
-              getRichFilters: () => workspaceFilter.getIssueFilters(latest.current.globalViewId)?.richFilters,
-            },
-            onIssueUnavailable: notify,
-          })
-        )
+        new LiveWorkItemsApplier({
+          ...deps,
+          refreshProjectMetadata: () => (resynced.has(projectId) ? refreshMetadata() : deps.refreshProjectMetadata()),
+        })
       );
     }
 
-    const unsubscribe = getLiveEventsClient().subscribeMany(workspaceSlug, projectIds, (event) =>
-      appliers.get(event.project_id)?.handle(event)
-    );
+    const unsubscribe = getLiveEventsClient().subscribeMany(workspaceSlug, projectIds, onEvent);
     return () => {
       unsubscribe();
       appliers.forEach((applier) => applier.dispose());

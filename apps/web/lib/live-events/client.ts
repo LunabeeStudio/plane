@@ -44,7 +44,7 @@ export type TLiveVerb = "created" | "updated" | "deleted" | "removed" | "archive
 export type TLiveItem = { issue_id: string; kinds: string[]; verbs: string[]; actor_ids: string[] };
 
 export type TLiveEventsFrame = { type: "events"; project_id: string; items: TLiveItem[]; full_refresh?: boolean };
-/** emitted locally: the socket was re-established or the hub resynced, so anything may have been missed */
+/** emitted locally: the hub started (or restarted) delivering the project, so anything before that may have been missed */
 export type TLiveResyncFrame = { type: "resync"; project_id: string };
 /** emitted locally: access to the project was lost, the project is no longer subscribed */
 export type TLiveRevokedFrame = { type: "revoked"; project_id: string };
@@ -86,14 +86,22 @@ export const BACKOFF_MIN_MS = 1000;
 export const BACKOFF_MAX_MS = 30_000;
 /** Lower bound of a delay: half of BACKOFF_MIN_MS, so the first retry is jittered as well. */
 export const BACKOFF_FLOOR_MS = BACKOFF_MIN_MS / 2;
+/** a connection that stays open this long without a frame has proved stable, see markStable */
+export const STABLE_AFTER_MS = 5000;
 /**
- * A disconnect that is over within this window is treated as a blip and does not refetch. The hub has no
- * replay, so events published during a blip are NOT recovered and a card can stay stale until its next
- * change; the window trades that against a refetch on every flaky-network hiccup. A longer gap triggers
- * exactly one resync. The same window decides when a connection has proved stable (see markStable) and
- * how long a hub `resync` frame right after the reopen resync is considered a duplicate.
+ * Delivery is at-most-once and has no replay: the hub only sends what it receives while a project is granted.
+ * Every grant therefore needs one resync, and so does every hub `resync` frame. A resync waits this long
+ * first, so that needs arriving together (a grant and a hub `resync` frame) end in one refetch.
  */
-export const SETTLE_WINDOW_MS = 5000;
+export const RESYNC_COALESCE_MS = 500;
+/** extra random delay, up to this, when the server side may have dropped every client at once */
+export const RESYNC_JITTER_MS = 5000;
+/**
+ * A project resyncs at most once per this interval, which bounds the refetch rate of a flapping connection.
+ * A resync needed sooner is postponed to the end of the interval, never dropped. The user coming back to the
+ * tab is the exception: what is due runs at once.
+ */
+export const RESYNC_MIN_INTERVAL_MS = 10_000;
 export const WATCHDOG_MS = 60_000;
 export const HIDDEN_CLOSE_MS = 5 * 60_000;
 export const HIDDEN_BUFFER_CAP = 200;
@@ -206,21 +214,22 @@ export class LiveEventsClient {
   private watchdogTimer: ReturnType<typeof setTimeout> | undefined;
   private hiddenTimer: ReturnType<typeof setTimeout> | undefined;
   private stableTimer: ReturnType<typeof setTimeout> | undefined;
-  /** when the last reopen resync was emitted; a hub resync frame right after it is a duplicate */
-  private lastReopenResyncAt: number | undefined;
   private forceMaxBackoff = false;
   private pausedUntilActivity = false;
   private stopped = false;
   /** the hub answered 4404: live events are not enabled on this deployment; the indicator stays hidden */
   private disabled = false;
   private closedWhileHidden = false;
-  /** when the connection was lost; kept across failed reconnect attempts so the gap spans all of them */
-  private disconnectedAt: number | undefined;
-  /** set when events may have been lost regardless of the gap length (silent death, hidden close, offline) */
-  private forceResync = false;
+  /** projects the hub confirmed on the current socket: only these receive events */
+  private granted = new Set<string>();
+  /** projects that need a resync, with the earliest time for it. Kept until the resync is emitted. */
+  private resyncDue = new Map<string, number>();
+  private lastResyncAt = new Map<string, number>();
+  private resyncTimer: ReturnType<typeof setTimeout> | undefined;
+  /** the connection was dropped, maybe for every client at once: the next grant's resync gets the jitter */
+  private spreadNextGrant = false;
   private hiddenBuffer: TLiveEvent[] = [];
   private hiddenBufferWeight = 0;
-  private hiddenOverflow = false;
   private globalListenersAttached = false;
   /** connection state observers and the last state sent to them */
   private connectionListeners = new Set<TLiveConnectionListener>();
@@ -301,8 +310,12 @@ export class LiveEventsClient {
         this.listeners.delete(projectId);
         this.workspaceSlugs.delete(projectId);
         this.denied.delete(projectId);
+        this.granted.delete(projectId);
+        this.resyncDue.delete(projectId);
+        this.lastResyncAt.delete(projectId);
         gone.push(projectId);
       }
+      this.armResyncTimer();
       if (gone.length > 0) this.send({ type: "unsubscribe", project_ids: gone });
       if (this.listeners.size === 0) this.shutdown();
       this.updateConnectionStatus();
@@ -311,37 +324,7 @@ export class LiveEventsClient {
 
   /** Subscribes to a project. Returns the unsubscribe function. */
   subscribe(workspaceSlug: string, projectId: string, listener: TLiveListener): () => void {
-    let set = this.listeners.get(projectId);
-    const isFirstForProject = !set;
-    if (!set) {
-      set = new Set();
-      this.listeners.set(projectId, set);
-    }
-    set.add(listener);
-    this.attachGlobalListeners();
-    // a navigation counts as user activity: it lifts a 4401 pause
-    this.pausedUntilActivity = false;
-
-    this.workspaceSlugs.set(projectId, workspaceSlug);
-    if (isFirstForProject) this.sendSubscribe([projectId]);
-    this.ensureConnected();
-    this.updateConnectionStatus();
-
-    let active = true;
-    return () => {
-      if (!active) return;
-      active = false;
-      const current = this.listeners.get(projectId);
-      if (!current) return;
-      current.delete(listener);
-      if (current.size > 0) return;
-      this.listeners.delete(projectId);
-      this.workspaceSlugs.delete(projectId);
-      this.denied.delete(projectId);
-      this.send({ type: "unsubscribe", project_ids: [projectId] });
-      if (this.listeners.size === 0) this.shutdown();
-      this.updateConnectionStatus();
-    };
+    return this.subscribeMany(workspaceSlug, [projectId], listener);
   }
 
   // ---- connection ----
@@ -374,24 +357,21 @@ export class LiveEventsClient {
     const abort = new AbortController();
     this.socketAbort = abort;
     const { signal } = abort;
+    // from the start, so an upgrade request that is never answered is given up as well
+    this.resetWatchdog();
 
     socket.addEventListener(
       "open",
       () => {
         // the backoff is NOT reset here: a hub that accepts the upgrade and then closes would turn every
         // retry into a first retry. It resets once the connection proves stable.
-        this.stableTimer = setTimeout(this.markStable, SETTLE_WINDOW_MS);
+        this.stableTimer = setTimeout(this.markStable, STABLE_AFTER_MS);
         this.resetWatchdog();
         this.everConnected = true;
         this.updateConnectionStatus();
         // roles may have changed while the socket was down: ask again
         this.denied.clear();
         this.sendSubscribe([...this.listeners.keys()]);
-        // anything may have been missed while the socket was down: one resync, but not for a short blip
-        if (this.consumeResyncNeed()) {
-          this.lastReopenResyncAt = Date.now();
-          this.emitResync();
-        }
       },
       { signal }
     );
@@ -416,7 +396,8 @@ export class LiveEventsClient {
         this.socketAbort = undefined;
         this.clearWatchdog();
         this.clearStableTimer();
-        this.markDisconnected();
+        this.clearGrants();
+        this.spreadNextGrant = true;
         this.handleClose(closeEvent.code);
         this.updateConnectionStatus();
       },
@@ -434,21 +415,6 @@ export class LiveEventsClient {
   private clearStableTimer() {
     if (this.stableTimer) clearTimeout(this.stableTimer);
     this.stableTimer = undefined;
-  }
-
-  private markDisconnected(force = false) {
-    this.disconnectedAt ??= Date.now();
-    if (force) this.forceResync = true;
-  }
-
-  /** True when the gap since the connection was lost needs a resync. Always resets the tracking. */
-  private consumeResyncNeed(): boolean {
-    const since = this.disconnectedAt;
-    const force = this.forceResync;
-    this.disconnectedAt = undefined;
-    this.forceResync = false;
-    if (force) return true;
-    return since !== undefined && Date.now() - since > SETTLE_WINDOW_MS;
   }
 
   private handleClose(code: number) {
@@ -487,6 +453,7 @@ export class LiveEventsClient {
     this.socket = undefined;
     this.clearWatchdog();
     this.clearStableTimer();
+    this.clearGrants();
     if (!socket) return;
     this.socketAbort?.abort();
     this.socketAbort = undefined;
@@ -505,13 +472,11 @@ export class LiveEventsClient {
     this.detachGlobalListeners();
     this.attempt = 0;
     this.forceMaxBackoff = false;
-    this.disconnectedAt = undefined;
-    this.forceResync = false;
-    this.lastReopenResyncAt = undefined;
+    this.spreadNextGrant = false;
+    this.resyncDue.clear();
+    this.lastResyncAt.clear();
     this.denied.clear();
-    this.hiddenBuffer = [];
-    this.hiddenBufferWeight = 0;
-    this.hiddenOverflow = false;
+    this.clearHiddenBuffer();
     this.everConnected = false;
   }
 
@@ -535,20 +500,24 @@ export class LiveEventsClient {
         this.dispatch(frame);
         return;
       case "resync":
-        // sent by the hub without a project: every project resyncs. Skipped when the reopen resync just
-        // ran: the board has been refetched after the hub's subscription came back, so one refetch is enough
-        if (this.lastReopenResyncAt !== undefined && Date.now() - this.lastReopenResyncAt <= SETTLE_WINDOW_MS) return;
-        this.emitResync();
+        // sent by the hub without a project, to every client at once. A project that is not granted yet
+        // resyncs when it is
+        this.requestResync(this.granted, RESYNC_COALESCE_MS + Math.random() * RESYNC_JITTER_MS);
         return;
       case "subscribed":
         // denied means no access: it stays denied until the next reconnect. A transient roles failure
         // on the hub is not reported as denied; the hub keeps those projects pending and retries them
         // at its next revalidation tick or the next subscribe
-        frame.denied.forEach((projectId) => this.denied.add(projectId));
+        // (a late reply for a project that has been unsubscribed meanwhile is ignored)
+        for (const projectId of frame.denied) if (this.listeners.has(projectId)) this.denied.add(projectId);
+        this.handleGrants(frame.project_ids);
         return;
       case "revoked":
         for (const projectId of frame.project_ids) {
+          if (!this.listeners.has(projectId)) continue;
           this.denied.add(projectId);
+          this.granted.delete(projectId);
+          this.resyncDue.delete(projectId);
           this.emit({ type: "revoked", project_id: projectId });
         }
         return;
@@ -578,8 +547,7 @@ export class LiveEventsClient {
     this.watchdogTimer = setTimeout(() => {
       // no frame (not even a ping) for WATCHDOG_MS: the connection is dead, force a reconnect
       this.closeSocket(4000);
-      // the connection was dead for an unknown time before this was noticed
-      this.markDisconnected(true);
+      this.spreadNextGrant = true;
       this.scheduleReconnect();
       this.updateConnectionStatus();
     }, WATCHDOG_MS);
@@ -611,30 +579,90 @@ export class LiveEventsClient {
     }
   }
 
-  private emitResync() {
-    for (const projectId of this.listeners.keys()) this.emit({ type: "resync", project_id: projectId });
+  private bufferHidden(event: TLiveEvent) {
+    // the pending resync covers it
+    if (this.resyncDue.has(event.project_id)) return;
+    this.hiddenBufferWeight += frameWeight(event);
+    this.hiddenBuffer.push(event);
+    if (this.hiddenBufferWeight <= HIDDEN_BUFFER_CAP) return;
+    // too much to replay one by one: a single resync per project is cheaper
+    const projectIds = new Set(this.hiddenBuffer.map((buffered) => buffered.project_id));
+    this.clearHiddenBuffer();
+    this.requestResync(projectIds, 0);
   }
 
-  private bufferHidden(event: TLiveEvent) {
-    if (this.hiddenOverflow) return;
-    this.hiddenBufferWeight += frameWeight(event);
-    if (this.hiddenBufferWeight > HIDDEN_BUFFER_CAP) {
-      // too much to replay one by one: a single resync per project is cheaper
-      this.hiddenOverflow = true;
-      this.hiddenBuffer = [];
-      return;
-    }
-    this.hiddenBuffer.push(event);
+  private clearHiddenBuffer() {
+    this.hiddenBuffer = [];
+    this.hiddenBufferWeight = 0;
   }
 
   private flushHiddenBuffer() {
     const buffered = this.hiddenBuffer;
-    const overflow = this.hiddenOverflow;
-    this.hiddenBuffer = [];
-    this.hiddenBufferWeight = 0;
-    this.hiddenOverflow = false;
-    if (overflow) this.emitResync();
-    else buffered.forEach((event) => this.emit(event));
+    this.clearHiddenBuffer();
+    buffered.forEach((event) => this.emit(event));
+  }
+
+  // ---- resync ----
+
+  /** The hub delivers these projects from now on; whatever happened before was not delivered. */
+  private handleGrants(projectIds: string[]) {
+    const delay = RESYNC_COALESCE_MS + (this.spreadNextGrant ? Math.random() * RESYNC_JITTER_MS : 0);
+    this.spreadNextGrant = false;
+    const wanted = projectIds.filter((projectId) => this.listeners.has(projectId));
+    for (const projectId of wanted) {
+      this.granted.add(projectId);
+      this.denied.delete(projectId);
+    }
+    this.requestResync(wanted, delay);
+  }
+
+  /** The socket is gone. A resync that is still due waits for the next grant, which needs one anyway. */
+  private clearGrants() {
+    this.granted.clear();
+    this.armResyncTimer();
+  }
+
+  /**
+   * One delay for all the projects, so that a workspace view gets its resyncs together and shares the refetch.
+   * A resync that is already due keeps its time: it has not run yet, so it covers this need too.
+   */
+  private requestResync(projectIds: Iterable<string>, delay: number) {
+    const now = performance.now();
+    for (const projectId of projectIds) {
+      const earliest = (this.lastResyncAt.get(projectId) ?? -Infinity) + RESYNC_MIN_INTERVAL_MS;
+      const dueAt = Math.max(now + delay, earliest);
+      this.resyncDue.set(projectId, Math.min(this.resyncDue.get(projectId) ?? Infinity, dueAt));
+    }
+    this.armResyncTimer();
+  }
+
+  /** Waits for the next resync that can run. None runs in a hidden tab, or for a project without a grant. */
+  private armResyncTimer() {
+    if (this.resyncTimer) clearTimeout(this.resyncTimer);
+    this.resyncTimer = undefined;
+    if (this.isHidden()) return;
+    let next = Infinity;
+    for (const [projectId, dueAt] of this.resyncDue) if (this.granted.has(projectId)) next = Math.min(next, dueAt);
+    if (next === Infinity) return;
+    this.resyncTimer = setTimeout(
+      () => {
+        this.resyncTimer = undefined;
+        this.emitResyncs(performance.now());
+      },
+      Math.max(0, next - performance.now())
+    );
+  }
+
+  /** Emits the resyncs due by `limit` (granted projects only), then waits for the others. */
+  private emitResyncs(limit: number) {
+    const ready = [...this.resyncDue].filter(([projectId, dueAt]) => dueAt <= limit && this.granted.has(projectId));
+    const now = performance.now();
+    for (const [projectId] of ready) {
+      this.resyncDue.delete(projectId);
+      this.lastResyncAt.set(projectId, now);
+    }
+    for (const [projectId] of ready) this.emit({ type: "resync", project_id: projectId });
+    this.armResyncTimer();
   }
 
   // ---- page lifecycle ----
@@ -646,16 +674,13 @@ export class LiveEventsClient {
 
   private onVisibilityChange = () => {
     if (this.isHidden()) {
+      this.armResyncTimer(); // hidden: stops it
       this.clearHiddenTimer();
       this.hiddenTimer = setTimeout(() => {
-        // hidden for too long: give the server its socket back and resync when the tab returns
+        // hidden for too long: give the server its socket back. The grant after the tab returns resyncs
         this.hiddenTimer = undefined;
         this.closedWhileHidden = true;
-        // frames dropped from the hidden buffer cannot be told apart from missed ones
-        this.markDisconnected(true);
-        this.hiddenBuffer = [];
-        this.hiddenBufferWeight = 0;
-        this.hiddenOverflow = false;
+        this.clearHiddenBuffer();
         this.closeSocket();
         if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
         this.reconnectTimer = undefined;
@@ -664,8 +689,9 @@ export class LiveEventsClient {
       return;
     }
     this.clearHiddenTimer();
+    this.spreadNextGrant = false;
     // When the tab becomes visible after the socket closed, cancel the pending backoff
-    // timer and reconnect immediately. The existing gap-resync logic will handle the refetch.
+    // timer and reconnect immediately. The new grant resyncs, without jitter: the user is waiting.
     // Paused (4401) and stopped states never have a reconnect timer: scheduleReconnect refuses
     // to create one in either state, so the first branch cannot run then. Otherwise the tab
     // becoming visible is user activity: onActivity lifts a 4401 pause, and a stopped client
@@ -677,7 +703,9 @@ export class LiveEventsClient {
     } else {
       this.onActivity();
     }
-    if (this.socket) this.flushHiddenBuffer();
+    this.flushHiddenBuffer();
+    // what became due while hidden runs now, all at once: the user is waiting
+    this.emitResyncs(Infinity);
     this.updateConnectionStatus();
   };
 
@@ -690,8 +718,6 @@ export class LiveEventsClient {
 
   private onOnline = () => {
     this.attempt = 0;
-    // a spurious online event with a healthy socket must not leave a stale resync request behind
-    if (!this.socket) this.markDisconnected(true);
     this.ensureConnected();
     this.updateConnectionStatus();
   };
@@ -700,7 +726,6 @@ export class LiveEventsClient {
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = undefined;
     this.closeSocket();
-    this.markDisconnected(true);
     this.updateConnectionStatus();
   };
 

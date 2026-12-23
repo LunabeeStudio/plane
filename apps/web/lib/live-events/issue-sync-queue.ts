@@ -18,9 +18,13 @@
  * failed payload and of the merged payload that was waiting behind it (that one is not sent). The rollback
  * runs once, here, not in every caller: a caller's own "before" may be an optimistic state that never
  * reached the server. Every waiting caller then gets the error.
+ *
+ * The queue is used only while live updates are in use (see shouldQueue). Without them every edit sends its own
+ * PATCH at once and reverts itself, as it did before live updates existed.
  */
 
 import type { TIssue } from "@plane/types";
+import { getLiveEventsClient } from "./client";
 
 type TWaiter = { resolve: () => void; reject: (error: unknown) => void };
 
@@ -35,6 +39,18 @@ type TEntry = {
 };
 
 const entries = new Map<string, TEntry>();
+/** work items with requests sent outside the queue, and how many */
+const direct = new Map<string, number>();
+
+/**
+ * Live updates work in this tab: the socket is open, or was open and is being re-established. While the first
+ * connection is being opened it is not known yet whether the deployment has live updates, so that is a "no",
+ * like nothing subscribed, live updates disabled, and offline.
+ */
+const isLiveInUse = () => {
+  const { state } = getLiveEventsClient().getConnectionStatus();
+  return state === "connected" || state === "reconnecting";
+};
 
 const pickFields = (source: Partial<TIssue>, keys: string[]): Partial<TIssue> => {
   const out: Record<string, unknown> = {};
@@ -73,6 +89,24 @@ const pump = async (issueId: string, entry: TEntry) => {
 };
 
 export const issueSyncQueue = {
+  /**
+   * Whether an edit that starts now goes through the queue. A work item never has requests on both paths: while
+   * one path still has a request for it, the next edits follow, even when the connection state changed meanwhile.
+   */
+  shouldQueue: (issueId: string): boolean => entries.has(issueId) || (!direct.has(issueId) && isLiveInUse()),
+
+  /** Sends a request at once, outside the queue. The caller handles the failure. */
+  async sendDirect<T>(issueId: string, send: () => Promise<T>): Promise<T> {
+    direct.set(issueId, (direct.get(issueId) ?? 0) + 1);
+    try {
+      return await send();
+    } finally {
+      const left = (direct.get(issueId) ?? 1) - 1;
+      if (left > 0) direct.set(issueId, left);
+      else direct.delete(issueId);
+    }
+  },
+
   /**
    * Queues `data` for the work item and resolves when the request that carries it has settled.
    * `confirmedBase` is the work item before this edit; it is used only when no request is queued yet.

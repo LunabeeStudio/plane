@@ -15,6 +15,8 @@
  * - state_id, project_id, cycle_id, created_by_id, priority, state_group: the work item's single value
  *   equals the value (exact) or is one of the values (in);
  * - assignee_id, label_id, module_id: the work item has the value (exact) or any of the values (in);
+ *   Several conditions on one of these must hold for the same value: the server joins the relation once, so
+ *   "label is A and label is B" matches no work item, even one that has both;
  * - start_date, target_date: the date equals the value (exact), or lies in the inclusive range "from,to".
  *
  * Everything else cannot be evaluated here and makes the whole filter unsupported, so the caller keeps the
@@ -92,17 +94,9 @@ const valuesOf = (
   }
 };
 
-const ID_PROPERTIES = new Set([
-  "state_id",
-  "project_id",
-  "cycle_id",
-  "created_by_id",
-  "priority",
-  "state_group",
-  "assignee_id",
-  "label_id",
-  "module_id",
-]);
+const ID_PROPERTIES = new Set(["state_id", "project_id", "cycle_id", "created_by_id", "priority", "state_group"]);
+/** properties a work item can have several values of (compiled together, see compileFilter) */
+const MULTI_VALUE_PROPERTIES = new Set(["assignee_id", "label_id", "module_id"]);
 const DATE_PROPERTIES = new Set(["start_date", "target_date"]);
 const DATE_VALUE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -153,10 +147,21 @@ export const compileFilter = (
   const conditions = parseConditions(expression);
   if (conditions === null) return undefined;
   const matchers: TFilterMatcher[] = [];
+  // the values each multi-value property may have, narrowed by every condition on it
+  const allowed = new Map<string, string[]>();
   for (const condition of conditions) {
+    if (MULTI_VALUE_PROPERTIES.has(condition.property)) {
+      const values = condition.values.map(lower);
+      if (condition.operator !== "in" && (condition.operator !== "exact" || values.length !== 1)) return undefined;
+      const previous = allowed.get(condition.property);
+      allowed.set(condition.property, previous ? previous.filter((value) => values.includes(value)) : values);
+      continue;
+    }
     const matcher = compileCondition(condition, getStateGroup);
     if (!matcher) return undefined;
     matchers.push(matcher);
   }
+  for (const [property, values] of allowed)
+    matchers.push((issue) => (valuesOf(issue, property, getStateGroup) ?? []).some((value) => values.includes(value)));
   return (issue) => matchers.every((matcher) => matcher(issue));
 };

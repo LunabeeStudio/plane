@@ -4,9 +4,10 @@
  * See the LICENSE file for details.
  */
 
-import { runInAction } from "mobx";
+import { runInAction, when } from "mobx";
 import { clone } from "lodash-es";
 // plane imports
+import { ALL_ISSUES } from "@plane/constants";
 import type { TIssue } from "@plane/types";
 // services
 import { IssueService } from "@/services/issue/issue.service";
@@ -22,7 +23,6 @@ import type { IProjectInboxStore } from "@/store/inbox/project-inbox.store";
 import type { IWorkspaceIssues } from "@/store/issue/workspace";
 import type { IIssueDetail } from "@/store/issue/issue-details/root.store";
 import type { IIssueStore } from "@/store/issue/issue.store";
-import { EIssueGroupedAction } from "@/store/issue/helpers/base-issues.store";
 import type { IBaseIssuesStore } from "@/store/issue/helpers/base-issues.store";
 // the user's own in-flight edits win over live reads that started before them
 import { localEdits } from "@/lib/live-events/local-edits";
@@ -38,6 +38,8 @@ export const PEEK_FETCH_THROTTLE_MS = 2000;
 export const OWN_ACTOR_DELAY_MS = 1500;
 /** a full refresh that found the user's edits in flight (or got a stale answer) retries */
 export const COARSE_RETRY_MS = 1500;
+/** the least time between two list refreshes started only because a count is not certain */
+export const RECOUNT_MIN_INTERVAL_MS = 5000;
 /** a per-item fetch of a work item the user edited meanwhile is retried after this */
 export const LOCAL_EDIT_RETRY_MS = 1500;
 
@@ -70,7 +72,7 @@ export const isIssueInScope = (
 
 /**
  * What a list store has to do with a fetched issue.
- * - in scope and not listed yet: add (local-create semantics, bumps counts)
+ * - in scope and not listed: add (the store does it only where the counts stay exact, see applyLiveChange)
  * - in scope and listed: update (regroup / resort from the before state)
  * - out of scope and listed: remove
  * with `matches` (the list's filter), "in scope" also requires the work item to match it.
@@ -170,6 +172,14 @@ export const isNotFoundError = (error: unknown): boolean => {
   );
 };
 
+const MEMBERSHIP_KINDS = new Set(["issue", "cycle", "module", "intake"]);
+
+/** The change can move the work item to another list, or in or out of a filter (a comment or a link cannot). */
+export const hasMembershipChange = (keys: Iterable<string>): boolean => {
+  for (const key of keys) if (MEMBERSHIP_KINDS.has(key.split(":")[0])) return true;
+  return false;
+};
+
 /** Any comment change at all. */
 export const hasCommentChange = (keys: Iterable<string>): boolean => {
   for (const key of keys) if (isCommentKey(key)) return true;
@@ -266,6 +276,12 @@ const filterMode = (
   return matches ? { coarse: false, matches } : { coarse: true };
 };
 
+type TAfterLoad = { changes: Map<string, Set<string>>; refresh: boolean; stop: () => void };
+
+/** The list shows an answer of the server (an empty grouped list has counts, but no lists). */
+const isListLoaded = (store: IBaseIssuesStore): boolean =>
+  store.groupedIssueIds !== undefined || store.groupedIssueCount[ALL_ISSUES] !== undefined;
+
 export class LiveWorkItemsApplier {
   private issueService = new IssueService();
   private inboxIssueService = new InboxIssueService();
@@ -275,6 +291,16 @@ export class LiveWorkItemsApplier {
   private debounceStartedAt = 0;
   private coarseTimer: ReturnType<typeof setTimeout> | undefined;
   private coarseAll = false;
+  private coarseRunning = false;
+  // lists to refresh because an unlisted work item may or may not be part of their counts
+  private recountStores = new Set<IBaseIssuesStore>();
+  private recountTimer: ReturnType<typeof setTimeout> | undefined;
+  private lastRecountAt = -Infinity;
+  // per list, the unlisted work items a refresh was requested for, and their place in the list at that time: while
+  // it is the same, the counts already include the work item (or its absence) and need no other refresh
+  private recounted = new Map<IBaseIssuesStore, Map<string, string>>();
+  // what waits for a list to load
+  private afterLoad = new Map<IBaseIssuesStore, TAfterLoad>();
   private ownActorTimers = new Set<ReturnType<typeof setTimeout>>();
   private deferTimers = new Set<ReturnType<typeof setTimeout>>();
   // unknown label/state ids a metadata refresh was already started for (never retried, so an id that
@@ -295,6 +321,9 @@ export class LiveWorkItemsApplier {
     this.disposed = true;
     if (this.debounceTimer) clearTimeout(this.debounceTimer);
     if (this.coarseTimer) clearTimeout(this.coarseTimer);
+    this.afterLoad.forEach((waiting) => waiting.stop());
+    this.afterLoad.clear();
+    if (this.recountTimer) clearTimeout(this.recountTimer);
     if (this.unknownMetadataTimer) clearTimeout(this.unknownMetadataTimer);
     if (this.intakeListTimer) clearTimeout(this.intakeListTimer);
     this.ownActorTimers.forEach((timer) => clearTimeout(timer));
@@ -375,14 +404,34 @@ export class LiveWorkItemsApplier {
 
   private async runCoarse(all: boolean) {
     if (this.disposed) return;
-    const targets = this.getTargets().filter((target) => all || target.coarse);
+    // a refresh that starts now would abort the one that is running: under a steady flow of events no answer
+    // would ever arrive
+    if (this.coarseRunning) {
+      this.scheduleCoarseRetry(all);
+      return;
+    }
+    const recountStores = this.recountStores;
+    this.recountStores = new Set();
+    if (this.recountTimer) clearTimeout(this.recountTimer);
+    this.recountTimer = undefined;
+    if (recountStores.size > 0) this.lastRecountAt = Date.now();
+    // events may have been missed before a full refresh, so what was known about unlisted work items is void
+    if (all) this.recounted.clear();
+    const wanted = this.getRouteTargets().filter((target) => all || target.coarse || recountStores.has(target.store));
+    for (const { store } of wanted) if (!isListLoaded(store)) this.runAfterLoad(store);
+    const targets = wanted.filter(({ store }) => isListLoaded(store));
     // in place (the board stays on screen), never while the user's edits are in flight or
     // just made, and a stale answer is dropped; either way the refresh is retried a little later
     let retry = false;
+    this.coarseRunning = true;
     const refreshes: Promise<unknown>[] = targets.map(async (target) => {
       try {
-        if ((await target.store.liveRefetch(target.refetch)) !== "applied") retry = true;
+        if ((await target.store.liveRefetch(target.refetch)) !== "applied") {
+          retry = true;
+          if (recountStores.has(target.store)) this.recountStores.add(target.store);
+        }
       } catch (error: unknown) {
+        this.recounted.delete(target.store);
         console.error("live refresh failed", error);
       }
     });
@@ -396,6 +445,7 @@ export class LiveWorkItemsApplier {
       );
     }
     await Promise.all(refreshes);
+    this.coarseRunning = false;
     if (retry && !this.disposed) this.scheduleCoarseRetry(all);
     // a full refresh refetched the metadata already; a list-only refresh may bring unknown ids
     if (!all && !this.disposed) {
@@ -434,6 +484,57 @@ export class LiveWorkItemsApplier {
         .refreshProjectMetadata()
         .catch((error: unknown) => console.error("live metadata refresh failed", error));
     }, UNKNOWN_METADATA_DEBOUNCE_MS);
+  }
+
+  /**
+   * Refreshes a list whose counts may be wrong, through the same in-place refetch as a full refresh. The first
+   * request runs after COARSE_DEBOUNCE_MS, the next ones at most every RECOUNT_MIN_INTERVAL_MS.
+   */
+  private requestRecount(store: IBaseIssuesStore) {
+    this.recountStores.add(store);
+    if (this.recountTimer) return;
+    const wait = Math.max(COARSE_DEBOUNCE_MS, this.lastRecountAt + RECOUNT_MIN_INTERVAL_MS - Date.now());
+    this.recountTimer = setTimeout(() => {
+      this.recountTimer = undefined;
+      void this.runCoarse(false);
+    }, wait);
+  }
+
+  /** The same for an unlisted work item, once per `place` (its groups and order, or why it is not in the list). */
+  private requestRecountOnce(store: IBaseIssuesStore, issueId: string, place: string) {
+    const places = this.recounted.get(store) ?? new Map<string, string>();
+    this.recounted.set(store, places);
+    if (places.get(issueId) === place) return;
+    places.set(issueId, place);
+    this.requestRecount(store);
+  }
+
+  /**
+   * Keeps what cannot be applied to a list before it has loaded, because its answer may be older: the changed work
+   * items, or a refresh of the whole list when there is no `batch` or too many of them. It is dropped when the user
+   * has gone to another list by then, whose own load is newer.
+   */
+  private runAfterLoad(store: IBaseIssuesStore, batch?: Map<string, Set<string>>) {
+    let waiting = this.afterLoad.get(store);
+    if (!waiting) {
+      const created: TAfterLoad = { changes: new Map(), refresh: false, stop: () => {} };
+      waiting = created;
+      this.afterLoad.set(store, created);
+      created.stop = when(
+        () => isListLoaded(store),
+        () => {
+          this.afterLoad.delete(store);
+          if (this.disposed || !this.getTargets().some((target) => target.store === store)) return;
+          if (created.refresh) this.requestRecount(store);
+          else created.changes.forEach((keys, id) => this.enqueue([id], [...keys]));
+        }
+      );
+    }
+    if (!batch) waiting.refresh = true;
+    for (const [id, keys] of batch ?? [])
+      waiting.changes.set(id, new Set([...(waiting.changes.get(id) ?? []), ...keys]));
+    if (waiting.changes.size > CHUNK_SIZE) waiting.refresh = true;
+    if (waiting.refresh) waiting.changes.clear();
   }
 
   /** runs the deferred full refresh once the user's edits have settled. */
@@ -570,6 +671,12 @@ export class LiveWorkItemsApplier {
 
   /** The list stores that are on screen for the current route. */
   private getTargets(): TListTarget[] {
+    // a store that has not loaded has nothing to update (see runAfterLoad)
+    return this.getRouteTargets().filter(({ store }) => isListLoaded(store));
+  }
+
+  /** The list stores of the current route, loaded or not. */
+  private getRouteTargets(): TListTarget[] {
     const { workspaceSlug, projectId } = this.deps;
     const route = this.deps.getRoute();
     const targets: TListTarget[] = [];
@@ -629,11 +736,74 @@ export class LiveWorkItemsApplier {
         refetch: () => store.fetchIssuesWithExistingPagination(workspaceSlug, projectId, "mutation"),
       });
     }
-    // a store that has never loaded has nothing to update
-    return targets.filter((target) => target.store.groupedIssueIds !== undefined);
+    return targets;
+  }
+
+  /** Whether the list a target shows holds the work item (`keepSubIssue`: see isLiveListable). */
+  private belongs(target: TListTarget, issue: TIssue, keepSubIssue: boolean): boolean {
+    return (
+      isIssueInScope(target.scope, this.deps.projectId, issue) &&
+      (!target.matches || target.matches(issue)) &&
+      target.store.isLiveListable(issue, keepSubIssue)
+    );
+  }
+
+  /** Whether a work item that is neither listed nor part of the list may have been part of it, on an unloaded page. */
+  private mayHaveLeft(target: TListTarget, before: TIssue | undefined, after: TIssue, keys: Set<string>): boolean {
+    if (before) return this.belongs(target, before, false);
+    const { scope } = target;
+    if (!isIssueInScope(scope, this.deps.projectId, after))
+      return scope.kind !== "project" && [...keys].some((key) => key.startsWith(`${scope.kind}:`));
+    // a hidden sub work item was never listed
+    if (!target.store.isLiveListable(after, false)) return false;
+    // it does not match the filter; a work item that was only created never did
+    return [...keys].some((key) => key !== changeKey("issue", "created"));
+  }
+
+  /** Applies a fetched work item to a list. */
+  private applyToList(target: TListTarget, before: TIssue | undefined, after: TIssue, keys: Set<string>) {
+    const { store } = target;
+    const id = after.id;
+    const inList = listContainsIssue(store.groupedIssueIds, id);
+    const keepSubIssue = inList && !!before?.parent_id;
+    const action = decideStoreAction({
+      scope: target.scope,
+      projectId: this.deps.projectId,
+      issue: after,
+      inList,
+      matches: (issue) => this.belongs(target, issue, keepSubIssue),
+    });
+    if (action === "update" || action === "remove") {
+      this.recounted.get(store)?.delete(id);
+      if (!store.applyLiveChange(id, before, action === "update" ? after : undefined)) this.requestRecount(store);
+    } else if (action === "add") {
+      // not listed: either new here, or on a page that is not loaded and already counted
+      if (!store.applyLiveChange(id, before, after) && hasMembershipChange(keys))
+        this.requestRecountOnce(store, id, store.getLiveSignature(after));
+    } else if (!store.isFullyLoaded() && hasMembershipChange(keys) && this.mayHaveLeft(target, before, after, keys)) {
+      this.requestRecountOnce(store, id, "out");
+    }
+  }
+
+  /** Applies a work item the per-item read no longer returns (deleted, archived, draft or intake) to a list. */
+  private removeFromList(target: TListTarget, id: string, keys: Set<string>) {
+    const { store } = target;
+    const before = this.deps.issueMap.getIssueById(id);
+    if (listContainsIssue(store.groupedIssueIds, id)) {
+      this.recounted.get(store)?.delete(id);
+      if (!store.applyLiveChange(id, before, undefined)) this.requestRecount(store);
+      return;
+    }
+    // it was counted only if it is on a page that is not loaded
+    if (store.isFullyLoaded() || !hasMembershipChange(keys)) return;
+    if (before && !this.belongs(target, before, false)) return;
+    this.requestRecountOnce(store, id, "missing");
   }
 
   private async flush() {
+    if (this.disposed || this.pending.size === 0) return;
+    // the answer of a running list refresh is older than what would be read here, and would overwrite it
+    await Promise.all(this.getRouteTargets().map((target) => target.store.liveRefetchSettled()));
     if (this.disposed || this.pending.size === 0) return;
     const batch = this.pending;
     this.pending = new Map();
@@ -682,6 +852,9 @@ export class LiveWorkItemsApplier {
     missing.push(...missingNow);
     this.deferLocal(lostToLocal, batch);
 
+    // a list that is still loading may answer with the state from before these changes
+    for (const { store } of this.getRouteTargets()) if (!isListLoaded(store)) this.runAfterLoad(store, batch);
+
     const targets = this.getTargets();
     const listTargets = targets.filter((target) => !target.coarse);
     const coarseNeeded = targets.some((target) => target.coarse);
@@ -701,27 +874,16 @@ export class LiveWorkItemsApplier {
         fetched.forEach((_issue, id) => {
           const after = issueMap.getIssueById(id);
           if (!after) return;
-          const beforeState = before.get(id);
-          for (const target of listTargets) {
-            const action = decideStoreAction({
-              scope: target.scope,
-              projectId,
-              issue: after,
-              inList: listContainsIssue(target.store.groupedIssueIds, id),
-              matches: target.matches,
-            });
-            if (action === "add") target.store.addIssueToList(id);
-            else if (action === "update") target.store.updateIssueList(after, beforeState);
-            else if (action === "remove")
-              target.store.updateIssueList(undefined, beforeState ?? after, EIssueGroupedAction.DELETE);
-          }
+          const keys = batch.get(id) ?? new Set<string>();
+          for (const target of listTargets) this.applyToList(target, before.get(id), after, keys);
         });
 
-        // removeIssueFromList reads the issue map, so the map entry must outlive it. The list endpoint also
+        // removeFromList reads the issue map, so the map entry must outlive it. The list endpoint also
         // omits archived, draft and intake work items, so only an issue delete drops the map entry.
         for (const id of missing) {
-          for (const target of listTargets) target.store.removeIssueFromList(id);
-          if (hasIssueDeleted(batch.get(id) ?? [])) issueMap.removeIssue(id);
+          const keys = batch.get(id) ?? new Set<string>();
+          for (const target of listTargets) this.removeFromList(target, id, keys);
+          if (hasIssueDeleted(keys)) issueMap.removeIssue(id);
         }
       })
     );

@@ -49,6 +49,14 @@ import type { IBaseIssueFilterStore } from "./issue-filter-helper.store";
 import { LOCAL_QUIET_MS, localEdits } from "@/lib/live-events/local-edits";
 import { issueSyncQueue } from "@/lib/live-events/issue-sync-queue";
 
+/** the most work items per group the list endpoints return in one page */
+const MAX_PER_PAGE = 1000;
+
+const hasGroup = (paths: string[][], groupId: string) => paths.some((path) => path[0] === groupId);
+
+/** a live refetch: the local edit counter when it started, and the pagination options to keep afterwards */
+type TLiveRefetch = { startSeq: number; stale: boolean; paginationOptions: IssuePaginationOptions | undefined };
+
 export type TIssueDisplayFilterOptions = Exclude<TIssueGroupByOptions, null> | "target_date";
 
 export enum EIssueGroupedAction {
@@ -93,11 +101,12 @@ export interface IBaseIssuesStore {
 
   addIssueToList: (issueId: string) => void;
   removeIssueFromList: (issueId: string) => void;
-  updateIssueList: (
-    issue?: TIssue,
-    issueBeforeUpdate?: TIssue,
-    action?: EIssueGroupedAction.ADD | EIssueGroupedAction.DELETE
-  ) => void;
+  // live updates; see the methods of BaseIssuesStore
+  liveRefetchSettled: () => Promise<void>;
+  isLiveListable: (issue: TIssue, keepSubIssue: boolean) => boolean;
+  isFullyLoaded: () => boolean;
+  getLiveSignature: (issue: TIssue) => string;
+  applyLiveChange: (issueId: string, before: TIssue | undefined, after: TIssue | undefined) => boolean;
   addIssuesToModule: (
     workspaceSlug: string,
     projectId: string,
@@ -205,8 +214,9 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
   // API Abort controller
   controller: AbortController;
   // the live refetch armed for the next clear(), and the one whose response is awaited
-  private liveArmed: { startSeq: number; stale: boolean } | undefined = undefined;
-  private liveActive: { startSeq: number; stale: boolean } | undefined = undefined;
+  private liveArmed: TLiveRefetch | undefined = undefined;
+  private liveActive: TLiveRefetch | undefined = undefined;
+  private livePending: Promise<unknown> | undefined = undefined;
 
   constructor(
     _rootStore: IIssueRootStore,
@@ -512,7 +522,8 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
     this.rootIssueStore.issueDetail.relation.extractRelationsFromIssues(issueList);
 
     // store Pagination options for next subsequent calls and data like next cursor etc
-    this.storePreviousPaginationValues(issuesResponse, options);
+    // (a live refetch may have asked for a larger page, see liveRefetch; the next pages keep the usual size)
+    this.storePreviousPaginationValues(issuesResponse, live?.paginationOptions ?? options);
   }
 
   /**
@@ -591,17 +602,11 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
     const issueBeforeUpdate = clone(this.rootIssueStore.issues.getIssueById(issueId));
     // the edit is in flight until the PATCH settles (live reads of it are stale until then)
     const endLocalEdit = localEdits.begin(issueId);
+    let isQueued = false;
     try {
-      try {
-        // Update the Respective Stores
-        this.rootIssueStore.issues.updateIssue(issueId, data);
-        this.updateIssueList({ ...issueBeforeUpdate, ...data } as TIssue, issueBeforeUpdate);
-      } catch (error) {
-        // If errored out update store again to revert the change
-        this.rootIssueStore.issues.updateIssue(issueId, issueBeforeUpdate ?? {});
-        this.updateIssueList(issueBeforeUpdate, { ...issueBeforeUpdate, ...data } as TIssue);
-        throw error;
-      }
+      // Update the Respective Stores
+      this.rootIssueStore.issues.updateIssue(issueId, data);
+      this.updateIssueList({ ...issueBeforeUpdate, ...data } as TIssue, issueBeforeUpdate);
 
       // Check if should Sync
       if (!shouldSync) return;
@@ -612,19 +617,34 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
         ...data,
       } as TIssue);
 
-      // one PATCH at a time per work item; edits made meanwhile are merged and sent next.
-      // On a failure the queue rolls the work item back to its last confirmed server state (once, for all
-      // the edits involved), so this caller does not revert to its own, possibly unconfirmed, before state.
-      await issueSyncQueue.enqueue({
-        issueId,
-        data,
-        confirmedBase: issueBeforeUpdate,
-        send: (payload) => this.issueService.patchIssue(workspaceSlug, projectId, issueId, payload),
-        rollback: (revert) => this.rollbackIssue(issueId, revert),
-      });
+      if (issueSyncQueue.shouldQueue(issueId)) {
+        // one PATCH at a time per work item; edits made meanwhile are merged and sent next.
+        // On a failure the queue rolls the work item back to its last confirmed server state (once, for all
+        // the edits involved), so this caller does not revert to its own, possibly unconfirmed, before state.
+        isQueued = true;
+        await issueSyncQueue.enqueue({
+          issueId,
+          data,
+          confirmedBase: issueBeforeUpdate,
+          send: (payload) => this.issueService.patchIssue(workspaceSlug, projectId, issueId, payload),
+          rollback: (revert) => this.rollbackIssue(issueId, revert),
+        });
+      } else {
+        // live updates are not in use: call API to update the issue
+        await issueSyncQueue.sendDirect(issueId, () =>
+          this.issueService.patchIssue(workspaceSlug, projectId, issueId, data)
+        );
+      }
 
       // call fetch Parent Stats
       this.fetchParentStats(workspaceSlug, projectId);
+    } catch (error) {
+      if (!isQueued) {
+        // If errored out update store again to revert the change
+        this.rootIssueStore.issues.updateIssue(issueId, issueBeforeUpdate ?? {});
+        this.updateIssueList(issueBeforeUpdate, { ...issueBeforeUpdate, ...data } as TIssue);
+      }
+      throw error;
     } finally {
       endLocalEdit();
     }
@@ -643,7 +663,7 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
     this.updateParentStats(issueBeforeRemoval, undefined);
 
     // Male API call
-    await this.issueService.deleteIssue(workspaceSlug, projectId, issueId);
+    await localEdits.during(issueId, this.issueService.deleteIssue(workspaceSlug, projectId, issueId));
     // Remove from Respective issue Id list
     runInAction(() => {
       this.removeIssueFromList(issueId);
@@ -665,7 +685,10 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
     // update parent stats optimistically
     this.updateParentStats(issueBeforeArchive, undefined);
     // Male API call
-    const response = await this.issueArchiveService.archiveIssue(workspaceSlug, projectId, issueId);
+    const response = await localEdits.during(
+      issueId,
+      this.issueArchiveService.archiveIssue(workspaceSlug, projectId, issueId)
+    );
     // call fetch Parent stats
     this.fetchParentStats(workspaceSlug, projectId);
     runInAction(() => {
@@ -719,7 +742,10 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
    */
   async removeBulkIssues(workspaceSlug: string, projectId: string, issueIds: string[]) {
     // Make API call to bulk delete issues
-    const response = await this.issueService.bulkDeleteIssues(workspaceSlug, projectId, { issue_ids: issueIds });
+    const response = await localEdits.during(
+      issueIds,
+      this.issueService.bulkDeleteIssues(workspaceSlug, projectId, { issue_ids: issueIds })
+    );
     // call fetch parent stats
     this.fetchParentStats(workspaceSlug, projectId);
     // Remove issues from the store
@@ -739,7 +765,10 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
    * @param issueIds
    */
   bulkArchiveIssues = async (workspaceSlug: string, projectId: string, issueIds: string[]) => {
-    const response = await this.issueService.bulkArchiveIssues(workspaceSlug, projectId, { issue_ids: issueIds });
+    const response = await localEdits.during(
+      issueIds,
+      this.issueService.bulkArchiveIssues(workspaceSlug, projectId, { issue_ids: issueIds })
+    );
 
     runInAction(() => {
       issueIds.forEach((issueId) => {
@@ -764,7 +793,7 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
   bulkUpdateProperties = async (workspaceSlug: string, projectId: string, data: TBulkOperationsPayload) => {
     const issueIds = data.issue_ids;
     // make request to update issue properties
-    await this.issueService.bulkOperations(workspaceSlug, projectId, data);
+    await localEdits.during(issueIds, this.issueService.bulkOperations(workspaceSlug, projectId, data));
     // update issues in the store
     runInAction(() => {
       issueIds.forEach((issueId) => {
@@ -825,7 +854,10 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
         }
       });
 
-      await this.issueService.updateIssueDates(workspaceSlug, projectId, updates);
+      await localEdits.during(
+        updates.map((item) => item.id),
+        this.issueService.updateIssueDates(workspaceSlug, projectId, updates)
+      );
     } catch (e) {
       runInAction(() => {
         // oxlint-disable-next-line no-shadow
@@ -858,9 +890,12 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
     fetchAddedIssues = true
   ) {
     // Perform an APi call to add issue to cycle
-    await this.issueService.addIssueToCycle(workspaceSlug, projectId, cycleId, {
-      issues: issueIds,
-    });
+    await localEdits.during(
+      issueIds,
+      this.issueService.addIssueToCycle(workspaceSlug, projectId, cycleId, {
+        issues: issueIds,
+      })
+    );
 
     // if cycle Id is the current Cycle Id then call fetch parent stats
     if (this.cycleId === cycleId) this.fetchParentStats(workspaceSlug, projectId);
@@ -896,7 +931,10 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
     if (this.cycleId === cycleId) this.updateParentStats(issueBeforeRemoval, undefined, cycleId);
 
     // Perform an APi call to remove issue from cycle
-    await this.issueService.removeIssueFromCycle(workspaceSlug, projectId, cycleId, issueId);
+    await localEdits.during(
+      issueId,
+      this.issueService.removeIssueFromCycle(workspaceSlug, projectId, cycleId, issueId)
+    );
 
     // if cycle Id is the current Cycle Id then call fetch parent stats
     if (this.cycleId === cycleId) this.fetchParentStats(workspaceSlug, projectId, cycleId);
@@ -992,7 +1030,10 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
       if (this.cycleId === issueCycleId) this.updateParentStats(issueBeforeRemoval, undefined, issueCycleId);
 
       // make API call
-      await this.issueService.removeIssueFromCycle(workspaceSlug, projectId, issueCycleId, issueId);
+      await localEdits.during(
+        issueId,
+        this.issueService.removeIssueFromCycle(workspaceSlug, projectId, issueCycleId, issueId)
+      );
 
       // if cycle Id is the current Cycle Id then call fetch parent stats
       if (this.cycleId === issueCycleId) this.fetchParentStats(workspaceSlug, projectId, issueCycleId);
@@ -1026,9 +1067,12 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
     fetchAddedIssues = true
   ) {
     // Perform an APi call to add issue to module
-    await this.moduleService.addIssuesToModule(workspaceSlug, projectId, moduleId, {
-      issues: issueIds,
-    });
+    await localEdits.during(
+      issueIds,
+      this.moduleService.addIssuesToModule(workspaceSlug, projectId, moduleId, {
+        issues: issueIds,
+      })
+    );
 
     // if true, fetch the issue data for all the issueIds
     if (fetchAddedIssues) await this.rootIssueStore.issues.getIssues(workspaceSlug, projectId, issueIds);
@@ -1060,7 +1104,10 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
    */
   async removeIssuesFromModule(workspaceSlug: string, projectId: string, moduleId: string, issueIds: string[]) {
     // Perform an APi call to remove issue to module
-    const response = await this.moduleService.removeIssuesFromModuleBulk(workspaceSlug, projectId, moduleId, issueIds);
+    const response = await localEdits.during(
+      issueIds,
+      this.moduleService.removeIssuesFromModuleBulk(workspaceSlug, projectId, moduleId, issueIds)
+    );
 
     // if module Id is the current Module Id then call fetch parent stats
     if (this.moduleId === moduleId) this.fetchParentStats(workspaceSlug, projectId);
@@ -1094,10 +1141,13 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
     // keep a copy of the original module ids
     const originalModuleIds = get(this.rootIssueStore.issues.issuesMap, [issueId, "module_ids"]) ?? [];
     //Perform API call
-    await this.moduleService.addModulesToIssue(workspaceSlug, projectId, issueId, {
-      modules: moduleIds,
-      removed_modules: [],
-    });
+    await localEdits.during(
+      issueId,
+      this.moduleService.addModulesToIssue(workspaceSlug, projectId, issueId, {
+        modules: moduleIds,
+        removed_modules: [],
+      })
+    );
 
     runInAction(() => {
       // get current Module Ids of the issue
@@ -1200,8 +1250,9 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
       this.rootIssueStore.issues.addIssue([issue]);
     });
 
-    // if true, add issue id to the list
-    if (shouldUpdateList) this.updateIssueList(issue, undefined, EIssueGroupedAction.ADD);
+    // if true, add issue id to the list (a live event may have added it before the create request returned)
+    if (shouldUpdateList && this.getListedPaths(issue.id).length === 0)
+      this.updateIssueList(issue, undefined, EIssueGroupedAction.ADD);
   }
 
   /**
@@ -1224,20 +1275,187 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
    * while the request runs (the first clear() only aborts older requests), and the response is dropped when
    * the user edited the board meanwhile or an edit is still in flight. It does not start at all while an edit
    * is in flight or within LOCAL_QUIET_MS of the last one ("busy"): the caller retries later.
+   *
+   * The lists are fetched from their first page, so the page size is raised to what is already loaded: the user
+   * keeps the pages loaded by scrolling, and the scroll position with them.
    */
   async liveRefetch(run: () => Promise<unknown>): Promise<"applied" | "stale" | "busy"> {
     if (localEdits.anyInFlight() || localEdits.msSinceLastEdit() < LOCAL_QUIET_MS) return "busy";
-    const token = { startSeq: localEdits.seq(), stale: false };
+    const paginationOptions = this.paginationOptions;
+    const token: TLiveRefetch = { startSeq: localEdits.seq(), stale: false, paginationOptions };
     this.liveArmed = token;
-    const pending = run();
+    // `run` reads the options synchronously, and its reactions run once they are restored
+    const pending = runInAction(() => {
+      if (paginationOptions) this.paginationOptions = this.withLoadedPages(paginationOptions);
+      try {
+        return run();
+      } finally {
+        this.paginationOptions = paginationOptions;
+      }
+    });
     // fetchIssues calls clear() synchronously; if it did not (no pagination options yet), disarm
     if (this.liveArmed === token) this.liveArmed = undefined;
+    this.livePending = pending;
     try {
       await pending;
     } finally {
       if (this.liveActive === token) this.liveActive = undefined;
+      if (this.livePending === pending) this.livePending = undefined;
     }
     return token.stale ? "stale" : "applied";
+  }
+
+  /**
+   * Resolves once no live refetch is running. A newer read applied before the refetch's answer arrives would be
+   * overwritten by that older snapshot, so the live applier waits for it.
+   */
+  async liveRefetchSettled(): Promise<void> {
+    try {
+      await this.livePending;
+    } catch {
+      // reported by the caller of liveRefetch
+    }
+  }
+
+  /** The pagination options with a page as large as the longest loaded list (in whole pages). */
+  private withLoadedPages(options: IssuePaginationOptions): IssuePaginationOptions {
+    const { perPageCount } = options;
+    const longest = Math.max(0, ...this.getLoadedLists().map(({ issueIds }) => issueIds.length));
+    // rounded, not rounded up: one work item added to a full page must not load one more page at every refetch
+    const pages = Math.min(Math.round(longest / perPageCount), Math.floor(MAX_PER_PAGE / perPageCount));
+    return pages > 1 ? { ...options, perPageCount: perPageCount * pages } : options;
+  }
+
+  /** Every loaded list of the current grouping, with its path in groupedIssueIds. */
+  private getLoadedLists(): { path: string[]; issueIds: string[] }[] {
+    const lists: { path: string[]; issueIds: string[] }[] = [];
+    for (const [groupId, group] of Object.entries(this.groupedIssueIds ?? {})) {
+      if (Array.isArray(group)) lists.push({ path: [groupId], issueIds: group });
+      else
+        for (const [subGroupId, issueIds] of Object.entries((group ?? {}) as TGroupedIssues))
+          lists.push({ path: [groupId, subGroupId], issueIds });
+    }
+    return lists;
+  }
+
+  private getListedPaths(issueId: string): string[][] {
+    return this.getLoadedLists()
+      .filter(({ issueIds }) => issueIds.includes(issueId))
+      .map(({ path }) => path);
+  }
+
+  /** The lists the work item belongs to under the current grouping. */
+  private getIssuePaths(issue: TIssue): string[][] {
+    return this.getUpdateDetails(issue, undefined, EIssueGroupedAction.ADD).map(({ path }) => path);
+  }
+
+  /** True when the list holds every work item the server counted in it. */
+  private isListComplete(path: string[]): boolean {
+    const [groupId, subGroupId] = path;
+    const total = this.groupedIssueCount[ALL_ISSUES];
+    if (total === undefined) return false;
+    // with swimlanes the server drops work items of a group it does not know, so a missing group may not be empty
+    if (subGroupId && total !== 0 && this.groupedIssueCount[groupId] === undefined) return false;
+    const issueIds: unknown = get(this.groupedIssueIds, path);
+    // the server leaves empty lists out of its answer
+    const count = this.groupedIssueCount[getGroupKey(groupId, subGroupId)] ?? 0;
+    return count === (Array.isArray(issueIds) ? issueIds.length : 0);
+  }
+
+  /** True when every work item the server counted is loaded: one that is not listed is certainly not counted. */
+  isFullyLoaded(): boolean {
+    return (
+      this.groupedIssueCount[ALL_ISSUES] !== undefined &&
+      this.getLoadedLists().every(({ path }) => this.isListComplete(path))
+    );
+  }
+
+  /**
+   * Whether the display options let the work item be in this list: sub work items can be hidden, and the calendar
+   * holds a range of dates. `keepSubIssue` skips the first check, for a sub work item the server did list.
+   */
+  isLiveListable(issue: TIssue, keepSubIssue: boolean): boolean {
+    if (issue.parent_id && !keepSubIssue && this.issueFilterStore.issueFilters?.displayFilters?.sub_issue === false)
+      return false;
+    const { after, before } = this.paginationOptions ?? {};
+    if (!after || !before) return true;
+    const date = issue.target_date?.slice(0, 10);
+    return !!date && date >= after && date <= before;
+  }
+
+  /** Changes when the work item moves to another list, or (roughly) to another position in its list. */
+  getLiveSignature(issue: TIssue): string {
+    return JSON.stringify([this.getIssuePaths(issue), this.orderByKey ? issue[this.orderByKey] : undefined]);
+  }
+
+  /**
+   * Applies a change read from the server to the lists: no `after` removes the work item, otherwise it goes to the
+   * lists it belongs to. `before` is its last known state.
+   *
+   * The counts come from the server and include work items on pages that are not loaded, so a count changes only
+   * when it is certain that the work item was, or was not, part of it. Returns false when something was left out
+   * for that reason; the caller then refetches the list.
+   */
+  applyLiveChange(issueId: string, before: TIssue | undefined, after: TIssue | undefined): boolean {
+    const toKey = ([groupId, subGroupId]: string[]) => getGroupKey(groupId, subGroupId);
+    const has = (paths: string[][], path: string[]) => paths.some((other) => toKey(other) === toKey(path));
+
+    const listed = this.getListedPaths(issueId);
+    const isListed = listed.length > 0;
+    const isComplete = this.isFullyLoaded();
+    const target = after ? this.getIssuePaths(after) : [];
+    let previous: string[][] = [];
+    let next = target;
+    let isCertain = isComplete;
+    if (isListed) {
+      // the last known state tells every list it was counted in, also the ones where it is not loaded, unless it
+      // disagrees with where the work item is listed
+      const known = before ? this.getIssuePaths(before) : [];
+      isCertain = listed.every((path) => has(known, path));
+      previous = isCertain ? known : listed;
+    } else {
+      // not listed: certainly not counted only where everything is loaded
+      next = target.filter((path) => this.isListComplete(path));
+      if (next.length < target.length) isCertain = false;
+    }
+
+    const added = next.filter((path) => !has(previous, path));
+    const removed = previous.filter((path) => !has(next, path));
+
+    const changes = new Map<string, number>();
+    added.forEach((path) => changes.set(toKey(path), 1));
+    removed.forEach((path) => changes.set(toKey(path), -1));
+    // the total of a swimlane group: the work item counts once, whatever the number of its lists in the group
+    for (const [groupId, subGroupId] of [...added, ...removed]) {
+      if (!subGroupId) continue;
+      const change = Number(hasGroup(next, groupId)) - Number(hasGroup(previous, groupId));
+      const isGroupComplete = this.getLoadedLists().every(
+        ({ path }) => path[0] !== groupId || this.isListComplete(path)
+      );
+      if (isListed || isGroupComplete) changes.set(groupId, change);
+    }
+    // the total of the board; already set above when the list is not grouped
+    if (this.issueGroupKey && (isListed || isComplete))
+      changes.set(ALL_ISSUES, Number(next.length > 0) - Number(previous.length > 0));
+
+    const isReordered =
+      !before || !after || !this.orderByKey || !isEqual(before[this.orderByKey], after[this.orderByKey]);
+    runInAction(() => {
+      for (const path of removed)
+        update(this, ["groupedIssueIds", ...path], (issueIds: string[] = []) => pull(issueIds, issueId));
+      for (const path of added)
+        update(this, ["groupedIssueIds", ...path], (issueIds: string[] = []) =>
+          this.issuesSortWithOrderBy(uniq(concat(issueIds, issueId)), this.orderBy)
+        );
+      if (isReordered)
+        for (const path of listed.filter((item) => has(next, item)))
+          update(this, ["groupedIssueIds", ...path], (issueIds: string[] = []) =>
+            this.issuesSortWithOrderBy(issueIds, this.orderBy)
+          );
+      for (const [key, change] of changes)
+        if (change !== 0) set(this.groupedIssueCount, [key], (this.groupedIssueCount[key] ?? 0) + change);
+    });
+    return isCertain;
   }
 
   /**

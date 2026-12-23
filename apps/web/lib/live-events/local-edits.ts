@@ -57,6 +57,19 @@ export const localEdits = {
     };
   },
 
+  /**
+   * Counts the work items as being edited while `request` runs, for the changes that go straight to a service.
+   * The result and the error of the request pass through unchanged.
+   */
+  async during<T>(issueIds: string | string[], request: Promise<T>): Promise<T> {
+    const ends = [issueIds].flat().map((issueId) => localEdits.begin(issueId));
+    try {
+      return await request;
+    } finally {
+      ends.forEach((end) => end());
+    }
+  },
+
   seq: () => seq,
   issueSeq: (issueId: string) => issueSeqs.get(issueId) ?? 0,
   isInFlight: (issueId: string) => inFlight.has(issueId),
