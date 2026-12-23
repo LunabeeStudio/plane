@@ -96,7 +96,7 @@ export function createHub(overrides: Partial<EventsConfig> = {}) {
     hub.handleConnection(ws, { headers: { origin: ORIGIN, cookie: "session-id=alice", ...headers } });
     return ws;
   };
-  return { hub, subscriber, auth, connect };
+  return { hub, subscriber, auth, log, connect };
 }
 
 /** Let the pending promises settle without firing a hub timer. */

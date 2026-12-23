@@ -1567,6 +1567,10 @@ LIVE_EVENT_SETTLE_TYPES = {
     "cycle.activity.deleted",
     "module.activity.deleted",
     "link.activity.deleted",
+    # queued before the row is deleted
+    "comment.activity.deleted",
+    "issue_reaction.activity.deleted",
+    "comment_reaction.activity.deleted",
 }
 
 

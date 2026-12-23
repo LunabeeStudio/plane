@@ -131,6 +131,42 @@ describe("EventsHub access control", () => {
     expect(auth.currentUser).not.toHaveBeenCalled();
   });
 
+  it("does not deny a new project from a roles lookup that was already in flight", async () => {
+    const { hub, auth, connect } = createHub();
+    await hub.start();
+    let answerOld: (roles: Record<string, number>) => void = () => {};
+    auth.projectRoles.mockImplementationOnce(() => new Promise((resolve) => (answerOld = resolve)));
+    const first = connect();
+    first.subscribe(PROJECT_A);
+    await settle();
+
+    // the project is created after that lookup was sent, then opened in a second tab
+    const second = connect();
+    second.subscribe(PROJECT_B);
+    await settle();
+    answerOld({ [PROJECT_A]: MEMBER });
+    await settle();
+    expect(first.ofType("subscribed")).toEqual([{ type: "subscribed", project_ids: [PROJECT_A], denied: [] }]);
+    expect(second.ofType("subscribed")).toEqual([{ type: "subscribed", project_ids: [PROJECT_B], denied: [] }]);
+    expect(auth.projectRoles).toHaveBeenCalledTimes(2);
+  });
+
+  it("warns about a refused origin once a minute, without trusting its content", async () => {
+    const { hub, log, connect } = createHub();
+    await hub.start();
+    const warnings = () => log.warn.mock.calls.map(([text]) => text).filter((text) => text.includes("refused origin"));
+    connect({ origin: "https://evil.example.com\nforged line" });
+    connect({ origin: "https://evil.example.com" });
+    expect(warnings()).toHaveLength(1);
+    const [message] = warnings();
+    expect(message).toContain(ORIGIN);
+    expect(message).toContain("WEB_URL");
+    expect(message).not.toContain("\n");
+    await vi.advanceTimersByTimeAsync(60_000);
+    connect({ origin: "https://evil.example.com" });
+    expect(warnings()).toHaveLength(2);
+  });
+
   it("closes 4404 when live events are disabled", async () => {
     const { hub, subscriber, connect } = createHub({ enabled: false });
     await hub.start();

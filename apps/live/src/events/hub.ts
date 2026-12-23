@@ -94,6 +94,7 @@ export type WarnLog = { warn: (message: string) => unknown };
 
 const INVALID_WARN_INTERVAL_MS = 60_000;
 const AUTH_FAIL_WARN_INTERVAL_MS = 60_000;
+const ORIGIN_WARN_INTERVAL_MS = 60_000;
 const MAX_NEGATIVE_CACHE_ENTRIES = 10_000;
 const MAX_ROLES_CACHE_ENTRIES = 5000;
 
@@ -247,6 +248,7 @@ export class EventsHub {
   private pendingCount = 0;
   private authFailures = 0;
   private lastAuthFailWarn = 0;
+  private lastOriginWarn = 0;
   private subscriber: SubscriberLike | null = null;
   private seenReady = false;
   private subscribeFailed = false;
@@ -430,6 +432,7 @@ export class EventsHub {
         this.config.originHostFallback
       )
     ) {
+      this.noteOriginRefused(headers.origin);
       return reject(CLOSE_ORIGIN, "origin not allowed");
     }
     const cookie = extractSessionCookie(headers.cookie);
@@ -645,7 +648,8 @@ export class EventsHub {
    * workspace for rolesCacheMs, and concurrent lookups for the same key share one upstream call. A
    * caller that joined another socket's call and saw it fail asks again with its own cookie, so one
    * dead session cannot close a sibling socket. Failures are never cached. A cached answer that would
-   * deny one of the `requested` projects is not used: the project may have been created or joined since.
+   * deny one of the `requested` projects is not used, and neither is one from a call that was already in
+   * flight: the project may have been created or joined since.
    */
   private async projectRoles(client: Client, slug: string, requested: string[] = []): Promise<Record<string, number>> {
     if (!client.userId || this.config.rolesCacheMs <= 0) {
@@ -662,11 +666,13 @@ export class EventsHub {
     if (entry?.flight) {
       this.counters.rolesShared++;
       try {
-        return await entry.flight;
+        const roles = await entry.flight;
+        if (partitionProjects(requested, roles).denied.length === 0) return roles;
       } catch {
-        this.counters.rolesUpstream++;
-        return this.auth.projectRoles(client.cookie, slug);
+        // ask again below
       }
+      this.counters.rolesUpstream++;
+      return this.auth.projectRoles(client.cookie, slug);
     }
     this.counters.rolesUpstream++;
     this.pruneRolesCache(now);
@@ -974,6 +980,18 @@ export class EventsHub {
       }
     }
     this.failedCookies.set(this.digest(cookie), now + this.config.authFailCacheMs);
+  }
+
+  // The browser stops retrying after this close, so a wrong WEB_URL would otherwise leave no trace.
+  private noteOriginRefused(origin: string | undefined) {
+    const now = Date.now();
+    if (now - this.lastOriginWarn < ORIGIN_WARN_INTERVAL_MS) return;
+    this.lastOriginWarn = now;
+    // client input: quoted and cut, so it cannot forge or flood log lines
+    const shown = JSON.stringify((origin ?? "none").slice(0, 200));
+    this.log.warn(
+      `LIVE_EVENTS: refused origin ${shown}. Allowed: ${[...this.allowlist].join(", ") || "none"}. Set WEB_URL (or LIVE_EVENTS_ALLOWED_ORIGINS) to the scheme, host and port browsers use`
+    );
   }
 
   private noteAuthFailure() {

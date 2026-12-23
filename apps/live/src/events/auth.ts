@@ -8,7 +8,8 @@ import { z } from "zod";
 import { AppError } from "@/lib/errors";
 import { APIService } from "@/services/api.service";
 
-export const SESSION_COOKIE_NAME = "session-id";
+// the same variable and default as the API (plane/settings/common.py)
+export const SESSION_COOKIE_NAME = process.env.SESSION_COOKIE_NAME || "session-id";
 // Only project roles above this value (member and up) may receive events; guests are denied.
 export const GUEST_ROLE = 5;
 
@@ -17,7 +18,7 @@ export const CLOSE_AUTH = 4401;
 const WORKSPACE_SLUG = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/;
 export const isValidWorkspaceSlug = (slug: string): boolean => WORKSPACE_SLUG.test(slug);
 
-/** Returns `session-id=<value>` from a Cookie header, or null. Nothing else is forwarded. */
+/** Returns `<session cookie name>=<value>` from a Cookie header, or null. Nothing else is forwarded. */
 export const extractSessionCookie = (header: string | undefined): string | null => {
   if (!header) return null;
   for (const part of header.split(";")) {
