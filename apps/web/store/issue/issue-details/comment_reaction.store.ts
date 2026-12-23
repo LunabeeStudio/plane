@@ -4,7 +4,7 @@
  * See the LICENSE file for details.
  */
 
-import { pull, find, concat, update, set } from "lodash-es";
+import { pull, find, concat, uniq, update, set } from "lodash-es";
 import { action, makeObservable, observable, runInAction } from "mobx";
 // Plane Imports
 import type { TIssueCommentReaction, TIssueCommentReactionIdMap, TIssueCommentReactionMap } from "@plane/types";
@@ -156,7 +156,7 @@ export class IssueCommentReactionStore implements IIssueCommentReactionStore {
       runInAction(() => {
         update(this.commentReactions, `${commentId}.${reaction}`, (reactionId) => {
           if (!reactionId) return [response.id];
-          return concat(reactionId, response.id);
+          return uniq(concat(reactionId, response.id));
         });
         set(this.commentReactionMap, response.id, response);
       });

@@ -21,6 +21,8 @@ import type {
 import { IssueService } from "@/services/issue";
 // store
 import type { IIssueDetail } from "./root.store";
+// live updates
+import { readSettled, startRead } from "@/lib/live-events/guarded-read";
 import type { IWorkItemSubIssueFiltersStore } from "./sub_issues_filter.store";
 import { WorkItemSubIssueFiltersStore } from "./sub_issues_filter.store";
 
@@ -127,13 +129,20 @@ export class IssueSubIssuesStore implements IIssueSubIssuesStore {
 
   fetchSubIssues = async (workspaceSlug: string, projectId: string, parentIssueId: string) => {
     this.loader = "init-loader";
-    const response = await this.issueService.subIssues(workspaceSlug, projectId, parentIssueId);
+    let children = startRead();
+    const response = await readSettled(
+      () => {
+        children = startRead();
+        return this.issueService.subIssues(workspaceSlug, projectId, parentIssueId);
+      },
+      () => this.subIssues[parentIssueId]
+    );
 
     const subIssuesStateDistribution = response?.state_distribution ?? {};
 
     const issueList = (response.sub_issues ?? []) as TIssue[];
 
-    this.rootIssueDetailStore.rootIssueStore.issues.addIssue(issueList);
+    this.rootIssueDetailStore.rootIssueStore.issues.addIssue(children.fresh(issueList));
 
     // fetch other issues states and members when sub-issues are from different project
     if (issueList && issueList.length > 0) {
@@ -182,14 +191,14 @@ export class IssueSubIssuesStore implements IIssueSubIssuesStore {
         const stateGroup = key as keyof TSubIssuesStateDistribution;
         update(this.subIssuesStateDistribution, [parentIssueId, stateGroup], (stateDistribution) => {
           if (!stateDistribution) return subIssuesStateDistribution[stateGroup];
-          return concat(stateDistribution, subIssuesStateDistribution[stateGroup]);
+          return uniq(concat(stateDistribution, subIssuesStateDistribution[stateGroup]));
         });
       });
 
       const issueIds = subIssues.map((issue) => issue.id);
       update(this.subIssues, [parentIssueId], (issues) => {
         if (!issues) return issueIds;
-        return concat(issues, issueIds);
+        return uniq(concat(issues, issueIds));
       });
     });
 
@@ -227,7 +236,7 @@ export class IssueSubIssuesStore implements IIssueSubIssuesStore {
       runInAction(() => {
         if (oldIssue.parent_id) pull(this.subIssues[oldIssue.parent_id], issueId);
         if (issueData.parent_id)
-          set(this.subIssues, [issueData.parent_id], concat(this.subIssues[issueData.parent_id], issueId));
+          set(this.subIssues, [issueData.parent_id], uniq(concat(this.subIssues[issueData.parent_id], issueId)));
       });
     }
 
@@ -257,7 +266,7 @@ export class IssueSubIssuesStore implements IIssueSubIssuesStore {
           if (issueStateGroup)
             update(this.subIssuesStateDistribution, [parentIssueId, issueStateGroup], (stateDistribution) => {
               if (!stateDistribution) return [issueId];
-              return concat(stateDistribution, issueId);
+              return uniq(concat(stateDistribution, issueId));
             });
         });
       }

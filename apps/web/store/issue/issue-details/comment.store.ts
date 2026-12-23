@@ -10,6 +10,8 @@ import { action, makeObservable, observable, runInAction } from "mobx";
 import type { TIssueComment, TIssueCommentMap, TIssueCommentIdMap, TIssueServiceType } from "@plane/types";
 // services
 import { IssueCommentService } from "@/services/issue";
+// live updates
+import { trackCommentService } from "@/lib/live-events/tracked-detail-services";
 // types
 import type { IIssueDetail } from "./root.store";
 
@@ -75,7 +77,7 @@ export class IssueCommentStore implements IIssueCommentStore {
     this.serviceType = serviceType;
     this.rootIssueDetail = rootStore;
     // services
-    this.issueCommentService = new IssueCommentService(serviceType);
+    this.issueCommentService = trackCommentService(new IssueCommentService(serviceType));
   }
 
   // helper methods

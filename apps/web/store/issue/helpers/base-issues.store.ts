@@ -46,6 +46,11 @@ import {
 } from "./base-issues-utils";
 import type { IBaseIssueFilterStore } from "./issue-filter-helper.store";
 
+// live updates
+import { LiveList, RevertedError } from "@/lib/live-events/list-patch";
+import { localEdits } from "@/lib/live-events/local-edits";
+import { trackArchiveService, trackIssueService, trackModuleService } from "@/lib/live-events/tracked-services";
+
 export type TIssueDisplayFilterOptions = Exclude<TIssueGroupByOptions, null> | "target_date";
 
 export enum EIssueGroupedAction {
@@ -64,6 +69,8 @@ export interface IBaseIssuesStore {
   //actions
   removeIssue: (workspaceSlug: string, projectId: string, issueId: string) => Promise<void>;
   clear(shouldClearPaginationOptions?: boolean): void;
+  /** live updates of the lists */
+  live: LiveList;
   // helper methods
   getIssueIds: (groupId?: string, subGroupId?: string) => string[] | undefined;
   issuesSortWithOrderBy(issueIds: string[], key: Partial<TIssueOrderByOptions>): string[];
@@ -194,6 +201,7 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
   issueFilterStore;
   // API Abort controller
   controller: AbortController;
+  live = new LiveList(this);
 
   constructor(
     _rootStore: IIssueRootStore,
@@ -252,9 +260,9 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
 
     this.isArchived = isArchived;
 
-    this.issueService = new IssueService(serviceType);
-    this.issueArchiveService = new IssueArchiveService();
-    this.moduleService = new ModuleService();
+    this.issueService = trackIssueService(new IssueService(serviceType));
+    this.issueArchiveService = trackArchiveService(new IssueArchiveService());
+    this.moduleService = trackModuleService(new ModuleService());
     this.cycleService = new CycleService();
 
     this.controller = new AbortController();
@@ -436,7 +444,7 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
    */
   getNextCursor = (groupId: string | undefined, subGroupId: string | undefined): string | undefined => {
     const groupedIssues = this.getIssueIds(groupId, subGroupId) ?? [];
-    const currentIssueCount = groupedIssues.length;
+    const currentIssueCount = groupedIssues.length - this.live.onPageStart(groupId, subGroupId);
 
     if (!this.paginationOptions) return;
 
@@ -465,6 +473,10 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
     id?: string,
     shouldClearPaginationOptions = true
   ) {
+    // the answer of a live refetch is dropped when the user changed the board meanwhile
+    const live = this.live.takeAnswer();
+    if (live?.stale) return;
+
     // Process the Issue Response to get the following data from it
     const { issueList, groupedIssues, groupedIssueCount } = this.processIssueResponse(issuesResponse);
 
@@ -484,7 +496,8 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
     this.rootIssueStore.issueDetail.relation.extractRelationsFromIssues(issueList);
 
     // store Pagination options for next subsequent calls and data like next cursor etc
-    this.storePreviousPaginationValues(issuesResponse, options);
+    // (a live refetch may have asked for a larger page; the next pages keep the usual size)
+    this.storePreviousPaginationValues(issuesResponse, live?.paginationOptions ?? options);
   }
 
   /**
@@ -498,6 +511,7 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
   onfetchNexIssues(issuesResponse: TIssuesResponse, groupId?: string, subGroupId?: string) {
     // Process the Issue Response to get the following data from it
     const { issueList, groupedIssues, groupedIssueCount } = this.processIssueResponse(issuesResponse);
+    const canGoOn = this.live.onNextPage(issueList, groupId, subGroupId);
 
     // The Issue list is added to the main Issue Map
     this.rootIssueStore.issues.addIssue(issueList);
@@ -511,7 +525,12 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
     this.rootIssueStore.issueDetail.relation.extractRelationsFromIssues(issueList);
 
     // store Pagination data like next cursor etc
-    this.storePreviousPaginationValues(issuesResponse, undefined, groupId, subGroupId);
+    this.storePreviousPaginationValues(
+      canGoOn ? issuesResponse : { ...issuesResponse, next_page_results: false },
+      undefined,
+      groupId,
+      subGroupId
+    );
   }
 
   /**
@@ -561,6 +580,8 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
   ) {
     // Store Before state of the issue
     const issueBeforeUpdate = clone(this.rootIssueStore.issues.getIssueById(issueId));
+    // the edit is in flight until the PATCH settles (live reads of it are stale until then)
+    const endLocalEdit = localEdits.begin(issueId);
     try {
       // Update the Respective Stores
       this.rootIssueStore.issues.updateIssue(issueId, data);
@@ -576,15 +597,18 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
       } as TIssue);
 
       // call API to update the issue
-      await this.issueService.patchIssue(workspaceSlug, projectId, issueId, data);
+      await this.live.patch(workspaceSlug, projectId, issueId, data, issueBeforeUpdate);
 
       // call fetch Parent Stats
       this.fetchParentStats(workspaceSlug, projectId);
     } catch (error) {
+      if (error instanceof RevertedError) throw error.cause;
       // If errored out update store again to revert the change
       this.rootIssueStore.issues.updateIssue(issueId, issueBeforeUpdate ?? {});
       this.updateIssueList(issueBeforeUpdate, { ...issueBeforeUpdate, ...data } as TIssue);
       throw error;
+    } finally {
+      endLocalEdit();
     }
   }
 
@@ -1150,8 +1174,9 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
       this.rootIssueStore.issues.addIssue([issue]);
     });
 
-    // if true, add issue id to the list
-    if (shouldUpdateList) this.updateIssueList(issue, undefined, EIssueGroupedAction.ADD);
+    // if true, add issue id to the list (a live event may have added it before the create request returned)
+    if (shouldUpdateList && !this.live.isListed(issue.id))
+      this.updateIssueList(issue, undefined, EIssueGroupedAction.ADD);
   }
 
   /**
@@ -1159,6 +1184,7 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
    */
   clear(shouldClearPaginationOptions = true) {
     runInAction(() => {
+      if (this.live.takesOverClear()) return;
       this.groupedIssueIds = undefined;
       this.issuePaginationData = {};
       this.groupedIssueCount = {};
@@ -1218,6 +1244,7 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
     // get issueUpdates from another method by passing down the three arguments
     // issueUpdates is nothing but an array of objects that contain the path of the issueId list that need updating and also the action that needs to be performed at the path
     const issueUpdates = this.getUpdateDetails(issue, issueBeforeUpdate, action);
+    this.live.onLocalChange(issueId, issueUpdates, issue, issueBeforeUpdate);
     const accumulatedUpdatesForCount = {};
     runInAction(() => {
       // The issueUpdates

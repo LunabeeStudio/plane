@@ -43,6 +43,7 @@ from plane.utils.paginator import GroupedOffsetPaginator, SubGroupedOffsetPagina
 from plane.app.permissions import allow_permission, ROLE, visible_relation_prefetches
 from plane.utils.error_codes import ERROR_CODES
 from plane.utils.host import base_host
+from plane.utils.live_events import publish_work_item_event
 
 # Module imports
 from .. import BaseViewSet, BaseAPIView
@@ -275,6 +276,8 @@ class IssueArchiveViewSet(BaseViewSet):
         )
         issue.archived_at = timezone.now().date()
         issue.save()
+        # the activity above is queued before the save, so its live event can be read too early
+        publish_work_item_event(project_id, [issue.id], "issue", "updated", request.user.id)
 
         return Response({"archived_at": str(issue.archived_at)}, status=status.HTTP_200_OK)
 
@@ -299,6 +302,7 @@ class IssueArchiveViewSet(BaseViewSet):
         )
         issue.archived_at = None
         issue.save()
+        publish_work_item_event(project_id, [issue.id], "issue", "updated", request.user.id)
 
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -340,5 +344,9 @@ class BulkArchiveIssuesEndpoint(BaseAPIView):
             issue.archived_at = timezone.now().date()
             bulk_archive_issues.append(issue)
         Issue.objects.bulk_update(bulk_archive_issues, ["archived_at"])
+
+        publish_work_item_event(
+            project_id, [str(i.id) for i in bulk_archive_issues], "issue", "updated", request.user.id
+        )
 
         return Response({"archived_at": str(timezone.now().date())}, status=status.HTTP_200_OK)

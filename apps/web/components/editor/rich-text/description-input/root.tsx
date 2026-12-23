@@ -18,6 +18,8 @@ import { RichTextEditor } from "@/components/editor/rich-text";
 // hooks
 import { useEditorAsset } from "@/hooks/store/use-editor-asset";
 import { useWorkspace } from "@/hooks/store/use-workspace";
+// live updates
+import { useLiveDescription } from "@/lib/live-events/use-live-input";
 // plane web services
 import { WorkspaceService } from "@/services/workspace.service";
 // local imports
@@ -132,6 +134,7 @@ export const DescriptionInput = observer(function DescriptionInput(props: Props)
   const hasUnsavedChanges = useRef(false);
   // ref to track last saved content (to skip onChange when content hasn't actually changed)
   const lastSavedContent = useRef(initialValue?.trim() === "" ? "<p></p>" : (initialValue ?? "<p></p>"));
+  const live = useLiveDescription({ entityId, initialValue, editorRef, isReadOnly: disabled });
   // store hooks
   const { getWorkspaceBySlug } = useWorkspace();
   const { uploadEditorAsset, duplicateEditorAsset } = useEditorAsset();
@@ -148,25 +151,30 @@ export const DescriptionInput = observer(function DescriptionInput(props: Props)
     },
   });
 
+  const { trackSave, isUnsaved, settledSave } = live;
   // submit handler
   const handleDescriptionFormSubmit = useCallback(
     async (formData: TFormData) => {
-      await onSubmit(
-        {
-          description_html: formData.description_html,
-          description_json: formData.description_json,
-        },
-        formData.isMigrationUpdate
+      hasUnsavedChanges.current = false;
+      await trackSave(formData.description_html, () =>
+        onSubmit(
+          {
+            description_html: formData.description_html,
+            description_json: formData.description_json,
+          },
+          formData.isMigrationUpdate
+        )
       );
       // Update lastSavedContent after successful save
       lastSavedContent.current = formData.description_html;
     },
-    [onSubmit]
+    [onSubmit, trackSave]
   );
 
   // reset form values
   useEffect(() => {
-    if (!entityId) return;
+    // the text being typed is not replaced, for example when a save of it fails
+    if (!entityId || isUnsaved()) return;
     const normalizedValue = initialValue?.trim() === "" ? "<p></p>" : (initialValue ?? "<p></p>");
     // Update last saved content when entity/initialValue changes
     lastSavedContent.current = normalizedValue;
@@ -182,13 +190,15 @@ export const DescriptionInput = observer(function DescriptionInput(props: Props)
     });
     // Reset unsaved changes flag when form is reset
     hasUnsavedChanges.current = false;
-  }, [entityId, initialValue, reset]);
+  }, [entityId, initialValue, isUnsaved, reset, settledSave]);
 
   // ADDING handleDescriptionFormSubmit TO DEPENDENCY ARRAY PRODUCES ADVERSE EFFECTS
   // TODO: Verify the exhaustive-deps warning
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const debouncedFormSave = useCallback(
     debounce(async () => {
+      // a newer text has replaced the change
+      if (!hasUnsavedChanges.current && !live.hasUnsentText()) return setIsSubmitting("submitted");
       handleSubmit(handleDescriptionFormSubmit)()
         .catch((error) => console.error(`Failed to save description for ${entityId}:`, error))
         .finally(() => {
@@ -204,7 +214,7 @@ export const DescriptionInput = observer(function DescriptionInput(props: Props)
     () => () => {
       debouncedFormSave.cancel();
 
-      if (hasUnsavedChanges.current) {
+      if (hasUnsavedChanges.current || live.hasUnsentText()) {
         handleSubmit(handleDescriptionFormSubmit)()
           .catch((error) => {
             console.error("Failed to save description on unmount:", error);
@@ -232,7 +242,7 @@ export const DescriptionInput = observer(function DescriptionInput(props: Props)
         <RichTextEditor
           key={entityId}
           editable={!disabled}
-          ref={editorRef}
+          ref={live.editorRef}
           id={entityId}
           issueSequenceId={issueSequenceId}
           disabledExtensions={disabledExtensions}
@@ -243,7 +253,7 @@ export const DescriptionInput = observer(function DescriptionInput(props: Props)
           projectId={projectId}
           dragDropEnabled
           onChange={(description_json, description_html, options) => {
-            if (description_html === lastSavedContent.current) return;
+            if (!live.onEdit(description_html, lastSavedContent.current, options?.isMigrationUpdate)) return;
             setIsSubmitting("submitting");
             onChange(description_html);
             setValue("isMigrationUpdate", !!options?.isMigrationUpdate);

@@ -19,6 +19,8 @@ import { logger, loggerMiddleware } from "@plane/logger";
 import { CONTROLLERS } from "@/controllers";
 // env
 import { env } from "@/env";
+// live events
+import { stopEventsHub } from "@/events/shutdown";
 // hocuspocus server
 import { HocusPocusServerManager } from "@/hocuspocus";
 import { drainCollaborationServer, withinShutdownDeadline } from "@/lib/drain-server";
@@ -117,6 +119,9 @@ export class Server {
         })
       : Promise.resolve(undefined);
 
+    // Open events sockets would keep the HTTP close pending.
+    const eventsStopped = stopEventsHub();
+
     if (this.hocuspocusServer) this.hocuspocusServer.closeConnections();
     try {
       // Redis stays up until pending saves finish: the Redis extension takes a lock for every store.
@@ -124,6 +129,7 @@ export class Server {
         const [httpError] = await Promise.all([
           httpClosed,
           this.hocuspocusServer ? drainCollaborationServer(this.hocuspocusServer, remainingMs()) : Promise.resolve(),
+          eventsStopped,
         ]);
         if (httpError) logger.error("SERVER: HTTP server close failed during shutdown:", httpError);
       }, SHUTDOWN_TIMEOUT_MS);

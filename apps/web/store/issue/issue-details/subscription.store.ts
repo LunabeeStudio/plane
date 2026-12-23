@@ -9,6 +9,8 @@ import { action, makeObservable, observable, runInAction } from "mobx";
 // services
 import type { EIssueServiceType } from "@plane/types";
 import { IssueService } from "@/services/issue/issue.service";
+// live updates
+import { trackSubscriptionService } from "@/lib/live-events/tracked-detail-services";
 // types
 import type { IIssueDetail } from "./root.store";
 export interface IIssueSubscriptionStoreActions {
@@ -46,7 +48,7 @@ export class IssueSubscriptionStore implements IIssueSubscriptionStore {
     // root store
     this.rootIssueDetail = rootStore;
     // services
-    this.issueService = new IssueService(serviceType);
+    this.issueService = trackSubscriptionService(new IssueService(serviceType));
   }
 
   // helper methods

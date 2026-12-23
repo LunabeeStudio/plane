@@ -109,8 +109,10 @@ export class IssueLinkStore implements IIssueLinkStore {
     const response = await this.issueService.createIssueLink(workspaceSlug, projectId, issueId, data);
     const issueLinkCount = this.getLinksByIssueId(issueId)?.length ?? 0;
     runInAction(() => {
-      this.links[issueId].push(response.id);
       set(this.linkMap, response.id, response);
+      // a live update may have brought it already
+      if (this.links[issueId].includes(response.id)) return;
+      this.links[issueId].push(response.id);
       this.rootIssueDetailStore.rootIssueStore.issues.updateIssue(issueId, {
         link_count: issueLinkCount + 1, // increment link count
       });

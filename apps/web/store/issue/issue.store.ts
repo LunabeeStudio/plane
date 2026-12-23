@@ -5,6 +5,8 @@
  */
 
 import { set, update } from "lodash-es";
+// live updates
+import { unsavedInput } from "@/lib/live-events/unsaved-input";
 import { action, makeObservable, observable, runInAction } from "mobx";
 import { computedFn } from "mobx-utils";
 // types
@@ -69,7 +71,11 @@ export class IssueStore implements IIssueStore {
         set(this.issuesIdentifierMap, issueIdentifier, issue.id);
 
         if (!this.issuesMap[issue.id]) set(this.issuesMap, issue.id, issue);
-        else update(this.issuesMap, issue.id, (prevIssue) => ({ ...prevIssue, ...issue }));
+        else
+          update(this.issuesMap, issue.id, (prevIssue) => ({
+            ...prevIssue,
+            ...unsavedInput.protect(issue.id, prevIssue, issue),
+          }));
       });
     });
   };

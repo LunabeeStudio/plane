@@ -13,6 +13,7 @@ import type { TNameDescriptionLoader } from "@plane/types";
 // types
 import { cn } from "@plane/utils";
 import useDebounce from "@/hooks/use-debounce";
+import { useLiveTitle } from "@/lib/live-events/use-live-input";
 import type { TIssueOperations } from "./issue-detail";
 // hooks
 
@@ -30,7 +31,12 @@ export type IssueTitleInputProps = {
   readOnlyClassName?: string;
 };
 
-export const IssueTitleInput = observer(function IssueTitleInput(props: IssueTitleInputProps) {
+/** One input per work item: a title still being typed is saved to its own work item, never to the next one shown. */
+export function IssueTitleInput(props: IssueTitleInputProps) {
+  return <TitleInput key={props.issueId} {...props} />;
+}
+
+const TitleInput = observer(function TitleInput(props: IssueTitleInputProps) {
   const {
     disabled,
     value,
@@ -53,9 +59,13 @@ export const IssueTitleInput = observer(function IssueTitleInput(props: IssueTit
   const currentTitleRef = useRef(title);
   // hooks
   const debouncedValue = useDebounce(title, 1500);
+  const keepsTitle = useLiveTitle(issueId, title, value);
+  // typed since the last autosave
+  const hasUnsentText = () => hasUnsavedChanges.current && currentTitleRef.current.trim() !== debouncedValue.trim();
 
   useEffect(() => {
     if (value) {
+      if (keepsTitle(value, currentTitleRef.current, hasUnsentText())) return;
       setTitle(value);
       currentTitleRef.current = value;
       // Reset unsaved changes flag when value is set from props
@@ -69,7 +79,7 @@ export const IssueTitleInput = observer(function IssueTitleInput(props: IssueTit
       if (debouncedValue.trim().length > 0) {
         issueOperations.update(workspaceSlug, projectId, issueId, { name: debouncedValue }).finally(() => {
           setIsSubmitting("saved");
-          hasUnsavedChanges.current = false;
+          hasUnsavedChanges.current = hasUnsentText();
           if (textarea && !textarea.matches(":focus")) {
             const trimmedTitle = debouncedValue.trim();
             if (trimmedTitle !== title) setTitle(trimmedTitle);

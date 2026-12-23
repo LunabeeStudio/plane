@@ -16,6 +16,9 @@ from django.db.models.fields.related import OneToOneRel
 # Third party imports
 from celery import shared_task
 
+# Module imports
+from plane.utils.live_events import publish_work_item_event
+
 logger = logging.getLogger("plane.worker")
 
 
@@ -99,6 +102,11 @@ def soft_delete_related_objects(app_label, model_name, instance_pk, using=None):
                                     related_obj.pk,
                                     using,
                                 )
+                    # sub-issues deleted with their parent leave the boards too
+                    if model_name == "issue" and related_name == "parent_issue":
+                        publish_work_item_event(
+                            instance.project_id, [child.pk for child in related_queryset], "issue", "deleted", None
+                        )
             except Exception as e:
                 # Log the error (with traceback) and continue with the remaining relations
                 logger.exception("Error handling relation %s: %s", related_name, e)

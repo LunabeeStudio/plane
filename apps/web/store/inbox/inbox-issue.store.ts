@@ -19,6 +19,8 @@ import { renderFormattedPayloadDate } from "@plane/utils";
 // services
 import { InboxIssueService } from "@/services/inbox";
 import { IssueService } from "@/services/issue";
+// live updates
+import { trackIntakeItemService, trackPatchService } from "@/lib/live-events/tracked-detail-services";
 // store
 import type { CoreRootStore } from "../root.store";
 
@@ -75,8 +77,8 @@ export class InboxIssueStore implements IInboxIssueStore {
     this.workspaceSlug = workspaceSlug;
     this.projectId = projectId;
     // services
-    this.inboxIssueService = new InboxIssueService();
-    this.issueService = new IssueService();
+    this.inboxIssueService = trackIntakeItemService(new InboxIssueService());
+    this.issueService = trackPatchService(new IssueService());
     // observable variables should be defined after the initialization of the values
     makeObservable(this, {
       id: observable,

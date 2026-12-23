@@ -71,6 +71,7 @@ from plane.utils.grouper import (
 from plane.utils.host import base_host
 from plane.utils.issue_delete import detach_sub_issues_not_created_by
 from plane.utils.serializers import writable_data
+from plane.utils.live_events import publish_work_item_event
 from plane.utils.issue_filters import issue_filters
 from plane.utils.order_queryset import order_issue_queryset
 from plane.utils.paginator import GroupedOffsetPaginator, SubGroupedOffsetPaginator
@@ -163,13 +164,15 @@ class IssueListEndpoint(BaseAPIView):
         # issue queryset
         issue_queryset = issue_queryset_grouper(queryset=issue_queryset, group_by=group_by, sub_group_by=sub_group_by)
 
-        recent_visited_task.delay(
-            slug=slug,
-            project_id=project_id,
-            entity_name="project",
-            entity_identifier=project_id,
-            user_id=request.user.id,
-        )
+        # live updates read work items in the background, which is not a visit of the project
+        if request.GET.get("skip_visit") != "true":
+            recent_visited_task.delay(
+                slug=slug,
+                project_id=project_id,
+                entity_name="project",
+                entity_identifier=project_id,
+                user_id=request.user.id,
+            )
 
         if self.fields or self.expand:
             issues = IssueSerializer(issue_queryset, many=True, fields=self.fields, expand=self.expand).data
@@ -720,6 +723,8 @@ class IssueViewSet(BaseViewSet):
     @allow_permission([ROLE.ADMIN], creator=True, model=Issue)
     def destroy(self, request, slug, project_id, pk=None):
         issue = Issue.objects.get(workspace__slug=slug, project_id=project_id, pk=pk)
+        # Capture the parent before the delete so the live event can refresh its sub-issue count
+        parent_id = issue.parent_id
 
         # Only admins may delete work items they did not create, through the sub-work-item cascade too
         is_admin = (
@@ -747,7 +752,7 @@ class IssueViewSet(BaseViewSet):
             actor_id=str(request.user.id),
             issue_id=str(pk),
             project_id=str(project_id),
-            current_instance={},
+            current_instance={"parent": str(parent_id)} if parent_id else {},
             epoch=int(timezone.now().timestamp()),
             notification=True,
             origin=base_host(request=request, is_app=True),
@@ -787,6 +792,16 @@ class BulkDeleteIssuesEndpoint(BaseAPIView):
         issues = Issue.issue_objects.filter(workspace__slug=slug, project_id=project_id, pk__in=issue_ids)
 
         total_issues = len(issues)
+        # Capture the ids before the rows are gone
+        deleted_issue_ids = [str(i) for i in issues.values_list("id", flat=True)]
+        # the parents of deleted sub-issues lose a sub-issue; captured in one query before the
+        # delete and published as updated (not deleted), so other viewers refresh their sub-issue lists and counts
+        deleted_set = set(deleted_issue_ids)
+        parent_ids = [
+            str(pid)
+            for pid in issues.exclude(parent_id__isnull=True).values_list("parent_id", flat=True).distinct()
+            if str(pid) not in deleted_set
+        ]
 
         # First, delete all related cycle issues
         CycleIssue.objects.filter(issue__in=issues).delete()
@@ -796,6 +811,10 @@ class BulkDeleteIssuesEndpoint(BaseAPIView):
 
         # Finally, delete the issues themselves
         issues.delete()
+
+        publish_work_item_event(project_id, deleted_issue_ids, "issue", "deleted", request.user.id)
+        if parent_ids:
+            publish_work_item_event(project_id, parent_ids, "issue", "updated", request.user.id)
 
         return Response(
             {"message": f"{total_issues} issues were deleted"},
@@ -1171,6 +1190,8 @@ class IssueBulkUpdateDateEndpoint(BaseAPIView):
 
         # Bulk update issues
         Issue.objects.bulk_update(issues_to_update, ["start_date", "target_date"])
+
+        publish_work_item_event(project_id, [str(i.id) for i in issues_to_update], "issue", "updated", request.user.id)
 
         return Response({"message": "Issues updated successfully"}, status=status.HTTP_200_OK)
 

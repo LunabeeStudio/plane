@@ -3,6 +3,7 @@
 # See the LICENSE file for details.
 
 from plane.db.models import Issue
+from plane.utils.live_events import publish_work_item_event
 
 
 def detach_sub_issues_not_created_by(issue_id, user_id):
@@ -14,8 +15,15 @@ def detach_sub_issues_not_created_by(issue_id, user_id):
     """
     seen = {issue_id}
     frontier = [issue_id]
+    detached = {}
     while frontier:
         children = Issue.objects.filter(parent_id__in=frontier)
-        children.exclude(created_by_id=user_id).update(parent=None)
+        others = children.exclude(created_by_id=user_id)
+        for pk, project_id in others.values_list("id", "project_id"):
+            detached.setdefault(project_id, []).append(pk)
+        others.update(parent=None)
         frontier = [i for i in children.values_list("id", flat=True) if i not in seen]
         seen.update(frontier)
+    # they stay on the boards, without their parent
+    for project_id, ids in detached.items():
+        publish_work_item_event(project_id, ids, "issue", "updated", user_id)
