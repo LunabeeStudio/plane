@@ -343,6 +343,25 @@ describe("the description", () => {
     await p.close();
   });
 
+  it("shows a remote change that arrives after the user came back to the tab, until they type", async () => {
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const p = await open();
+    await p.focus();
+    await act(async () => document.dispatchEvent(new Event("visibilitychange"))); // away
+    await wait(1000);
+    await act(async () => document.dispatchEvent(new Event("visibilitychange"))); // and back
+    await p.remoteChange({ description_html: "<p>theirs</p>" });
+    await wait(SETTLED_MS);
+    expect(p.editorText()).toBe("theirs");
+    // now the user works in the editor again
+    await act(async () => document.activeElement!.dispatchEvent(new Event("keydown", { bubbles: true })));
+    await p.remoteChange({ description_html: "<p>theirs again</p>" });
+    await wait(SETTLED_MS);
+    expect(p.editorText()).toBe("theirs");
+    hasFocus.mockRestore();
+    await p.close();
+  });
+
   it("shows a remote change to a user without edit rights", async () => {
     const p = await open({}, true);
     await p.remoteChange({ description_html: "<p>theirs</p>" });

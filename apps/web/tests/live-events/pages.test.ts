@@ -144,6 +144,24 @@ describe("a change around a next page", () => {
     expectSame(b);
   });
 
+  it("does not ask for the same page in a loop when the loaded rows have a gap", async () => {
+    const b = await board({ issues: makeIssues("t", 75) });
+    // a loaded card moves down and another is deleted; the user scrolls before the events are applied
+    b.server.set("t7", { sort_order: 45.5 });
+    b.server.issues.delete("t13");
+    b.emit("t7");
+    b.emit("t13", { verbs: ["deleted"] });
+    // like the visible loader: asks for the next page as soon as it may
+    for (let ms = 0; ms < SETTLED_MS; ms += 50) {
+      const hasNext = b.store.getPaginationData("todo", undefined)?.nextPageResults;
+      const isLoading = b.store.getIssueLoader("todo") === "pagination";
+      if (!isLoading && (hasNext ?? b.ids("todo").length < b.counts().todo)) void next(b);
+      await wait(50);
+    }
+    expect(b.server.listCalls.length).toBeLessThan(8);
+    expectSame(b);
+  });
+
   it("a page alone causes no refetch", async () => {
     const b = await board({ issues: makeIssues("t", 70) });
     await scrollToEnd(b);

@@ -511,7 +511,7 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
   onfetchNexIssues(issuesResponse: TIssuesResponse, groupId?: string, subGroupId?: string) {
     // Process the Issue Response to get the following data from it
     const { issueList, groupedIssues, groupedIssueCount } = this.processIssueResponse(issuesResponse);
-    this.live.onNextPage(issueList, groupId, subGroupId);
+    const canGoOn = this.live.onNextPage(issueList, groupId, subGroupId);
 
     // The Issue list is added to the main Issue Map
     this.rootIssueStore.issues.addIssue(issueList);
@@ -525,7 +525,12 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
     this.rootIssueStore.issueDetail.relation.extractRelationsFromIssues(issueList);
 
     // store Pagination data like next cursor etc
-    this.storePreviousPaginationValues(issuesResponse, undefined, groupId, subGroupId);
+    this.storePreviousPaginationValues(
+      canGoOn ? issuesResponse : { ...issuesResponse, next_page_results: false },
+      undefined,
+      groupId,
+      subGroupId
+    );
   }
 
   /**

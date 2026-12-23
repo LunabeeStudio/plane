@@ -92,8 +92,8 @@ export class LiveList {
   private pageStarts = new Map<string, { at: number; seq: number }>();
   private lastPageAt = -Infinity;
   private lastChangeAt = -Infinity;
-  /** set by the live applier: reads the lists again soon */
-  requestRefresh: (() => void) | undefined;
+  /** set by the live applier: reads the lists again soon. Returns false when the list is not one it can refresh. */
+  requestRefresh: (() => boolean) | undefined;
 
   constructor(store: BaseIssuesStore) {
     this.store = store;
@@ -201,18 +201,26 @@ export class LiveList {
   /**
    * Called when a next page is added. The answer of a running refetch would not hold it. The page itself may not fit
    * the loaded rows, or hold an old state, when something changed while it was loading or shortly before.
+   *
+   * Returns false when the page brought no new row: the loaded rows have a gap then, and the visible loader would ask
+   * for the same page again at once, which also keeps the refetch that repairs the list waiting. No more pages are
+   * asked for until that refetch has run.
    */
-  onNextPage(issues: TIssue[], groupId?: string, subGroupId?: string) {
+  onNextPage(issues: TIssue[], groupId?: string, subGroupId?: string): boolean {
     if (this.active) this.active.stale = true;
+    const listed = new Set(this.store.getIssueIds(groupId, subGroupId));
+    const isNew = ({ id }: TIssue) => !listed.has(id) || this.ownLoose.has(id);
+    const canGoOn = !isLiveInUse() || issues.some(isNew) || !this.requestRefresh?.();
     issues.forEach(({ id }) => this.ownLoose.delete(id));
     const key = getGroupKey(groupId, subGroupId);
     const start = this.pageStarts.get(key);
     this.pageStarts.delete(key);
     this.lastPageAt = Date.now();
-    if (!start) return;
+    if (!start) return canGoOn;
     const isLate = Date.now() - start.at >= REQUEST_LIMIT_MS;
     const isEdited = localEdits.anyInFlight() || localEdits.seq() !== start.seq;
     if (isLate || isEdited || this.lastChangeAt >= start.at - PAGE_RACE_MS) this.requestRefresh?.();
+    return canGoOn;
   }
 
   /** Called when live changes that can move work items are applied; the first event came at `since`. */

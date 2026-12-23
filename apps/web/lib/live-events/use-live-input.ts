@@ -33,6 +33,8 @@ export const useLiveDescription = (params: {
   const waitingContent = useRef<string | undefined>(undefined);
   // the text the editor added its block ids to by itself, see onEdit
   const migratedContent = useRef<string | undefined>(undefined);
+  // the user was in another tab or window, and has not typed since
+  const isAway = useRef(false);
   const isUnsavedRef = useRef(false);
   const editCount = useRef(0);
   // the edit whose save is running
@@ -48,6 +50,7 @@ export const useLiveDescription = (params: {
    */
   const onEdit = (html: string, savedHtml: string, isMigration = false): boolean => {
     shownContent.current = html;
+    if (!isMigration) isAway.current = false;
     if (html === savedHtml && !isUnsavedRef.current) return false;
     if (isMigration && !isUnsavedRef.current) {
       migratedContent.current = savedHtml;
@@ -85,12 +88,13 @@ export const useLiveDescription = (params: {
 
   // The editor reads `initialValue` once, so a description changed elsewhere is put in it here. Not while the user
   // is in the editor (it would move the cursor, or interrupt an upload): it is shown when they leave it. The focus
-  // stays in the editor when they go to another tab or window, so that counts as leaving as well.
+  // stays in the editor when they go to another tab or window, so that counts as leaving as well, until they type
+  // again: the changes made meanwhile are read only once a hidden tab is back.
   const showWaitingContent = useCallback(() => {
     const html = waitingContent.current;
     if (html === undefined || !editorRef.current?.isEditorReadyToDiscard()) return;
     const isInEditor = document.getElementById(`editor-container-${entityId}`)?.contains(document.activeElement);
-    if (isInEditor && document.hasFocus() && !isReadOnly) return;
+    if (isInEditor && document.hasFocus() && !isAway.current && !isReadOnly) return;
     waitingContent.current = undefined;
     migratedContent.current = undefined;
     shownContent.current = html;
@@ -110,13 +114,20 @@ export const useLiveDescription = (params: {
   useEffect(() => {
     // after the focus has moved
     const onLeave = () => setTimeout(showWaitingContent, 0);
+    const onAway = () => {
+      isAway.current = true;
+      onLeave();
+    };
+    const onKey = () => (isAway.current = false);
     document.addEventListener("focusout", onLeave);
-    document.addEventListener("visibilitychange", onLeave);
-    window.addEventListener("blur", onLeave);
+    document.addEventListener("keydown", onKey, true);
+    document.addEventListener("visibilitychange", onAway);
+    window.addEventListener("blur", onAway);
     return () => {
       document.removeEventListener("focusout", onLeave);
-      document.removeEventListener("visibilitychange", onLeave);
-      window.removeEventListener("blur", onLeave);
+      document.removeEventListener("keydown", onKey, true);
+      document.removeEventListener("visibilitychange", onAway);
+      window.removeEventListener("blur", onAway);
     };
   }, [showWaitingContent]);
 

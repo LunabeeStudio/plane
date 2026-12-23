@@ -359,11 +359,13 @@ export class LiveWorkItemsApplier {
     ];
   }
 
-  /** Refreshes the lists on screen, or only `store` if it is one of them. */
-  private requestRouteRecount(only?: IBaseIssuesStore) {
+  /** Refreshes the lists on screen, or only `store` if it is one of them. Returns whether there is one. */
+  private requestRouteRecount(only?: IBaseIssuesStore): boolean {
     // without live updates nothing refreshes by itself
-    if (this.disposed || !isLiveInUse()) return;
-    for (const { store } of this.getTargets()) if (!only || store === only) this.requestRecount(store);
+    if (this.disposed || !isLiveInUse()) return false;
+    const targets = this.getTargets().filter(({ store }) => !only || store === only);
+    targets.forEach(({ store }) => this.requestRecount(store));
+    return targets.length > 0;
   }
 
   dispose() {
