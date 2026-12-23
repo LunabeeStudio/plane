@@ -455,6 +455,8 @@ class IntakeIssueDetailAPIEndpoint(BaseAPIView):
                 intake=str(intake_issue.id),
             )
             issue_serializer.save()
+            # the activity above is queued before the save, so its live event can be read too early
+            publish_work_item_event(project_id, [issue_id], "issue", "updated", request.user.id)
 
         # Save intake issue (state transition happens in serializer's update method)
         if intake_serializer:

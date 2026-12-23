@@ -1562,6 +1562,8 @@ LIVE_EVENT_KINDS = {
     "intake",
 }
 LIVE_EVENT_SETTLE_TYPES = {
+    # queued before the upload is marked done
+    "attachment.activity.created",
     "cycle.activity.deleted",
     "module.activity.deleted",
     "link.activity.deleted",

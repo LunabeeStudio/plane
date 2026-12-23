@@ -125,6 +125,7 @@ class StateViewSet(BaseViewSet):
         State.objects.filter(project_id=project_id).update(
             default=Case(When(pk=state.pk, then=Value(True)), default=Value(False))
         )
+        publish_metadata_event(project_id, "state", "updated", request.user.id)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     @allow_permission([ROLE.ADMIN])

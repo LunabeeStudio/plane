@@ -275,6 +275,8 @@ class IssueArchiveViewSet(BaseViewSet):
         )
         issue.archived_at = timezone.now().date()
         issue.save()
+        # the activity above is queued before the save, so its live event can be read too early
+        publish_work_item_event(project_id, [issue.id], "issue", "updated", request.user.id)
 
         return Response({"archived_at": str(issue.archived_at)}, status=status.HTTP_200_OK)
 
@@ -299,6 +301,7 @@ class IssueArchiveViewSet(BaseViewSet):
         )
         issue.archived_at = None
         issue.save()
+        publish_work_item_event(project_id, [issue.id], "issue", "updated", request.user.id)
 
         return Response(status=status.HTTP_204_NO_CONTENT)
 

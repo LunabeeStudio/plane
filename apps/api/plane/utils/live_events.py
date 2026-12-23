@@ -37,7 +37,6 @@ import re
 import threading
 import time
 import uuid
-from urllib.parse import urlparse
 
 # Third party imports
 import redis
@@ -61,11 +60,9 @@ _UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]
 def _build_client():
     """A short-timeout Redis client, so a hung Redis cannot stall a request or task."""
     timeouts = {"socket_connect_timeout": SOCKET_TIMEOUT_SECONDS, "socket_timeout": SOCKET_TIMEOUT_SECONDS}
-    if settings.REDIS_SSL:
-        url = urlparse(settings.REDIS_URL)
-        return redis.Redis(
-            host=url.hostname, port=url.port, password=url.password, ssl=True, ssl_cert_reqs=None, **timeouts
-        )
+    # Same TLS options as plane.settings.redis.redis_instance
+    if settings.REDIS_SSL and settings.REDIS_URL.startswith("rediss://"):
+        timeouts.update(settings.REDIS_SSL_KWARGS)
     return redis.Redis.from_url(settings.REDIS_URL, db=0, **timeouts)
 
 
@@ -221,7 +218,7 @@ def extract_issue_ids(type, issue_id, requested_data, current_instance, activiti
     created_module_issues, (g) the in-memory activity rows, (h) for ``issue.``
     types only, the sub-issue parent in requested_data and current_instance
     (sub-issue assign, create with parent, reparent through update, delete)
-    (``parent``: an id or a dict with an ``id``), (i) for ``issue_relation``
+    (``parent`` or ``parent_id``: an id or a dict with an ``id``), (i) for ``issue_relation``
     types only, requested_data ``related_issue`` (the relation delete shape).
     """
     try:
@@ -255,7 +252,8 @@ def extract_issue_ids(type, issue_id, requested_data, current_instance, activiti
         # (delete sends current_instance={"parent": id} for a sub-issue, {} otherwise)
         if str(type).startswith("issue."):
             for source in (req, cur):
-                parent = source.get("parent")
+                # the external API sends parent, the web app parent_id
+                parent = source.get("parent") or source.get("parent_id")
                 if isinstance(parent, dict):
                     parent = parent.get("id")
                 found.append(_uuid_or_none(parent))
@@ -269,5 +267,6 @@ def extract_issue_ids(type, issue_id, requested_data, current_instance, activiti
             return ALL_IDS
         return ids
     except Exception as e:
-        logger.warning("live event id extraction failed: %s", type(e).__name__)
+        # not type(e): the type argument shadows the builtin here
+        logger.warning("live event id extraction failed: %s", e.__class__.__name__)
         return ALL_IDS

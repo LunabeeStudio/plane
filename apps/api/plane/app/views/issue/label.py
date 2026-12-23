@@ -116,6 +116,7 @@ class BulkCreateIssueLabelsEndpoint(BaseAPIView):
             batch_size=50,
             ignore_conflicts=True,
         )
+        publish_metadata_event(project_id, "label", "created", request.user.id)
 
         return Response(
             {"labels": LabelSerializer(labels, many=True).data},
