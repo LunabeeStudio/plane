@@ -350,11 +350,18 @@ describe("the description", () => {
     await act(async () => document.dispatchEvent(new Event("visibilitychange"))); // away
     await wait(1000);
     await act(async () => document.dispatchEvent(new Event("visibilitychange"))); // and back
+    const press = (init: KeyboardEventInit) =>
+      act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, ...init })));
+    // these do not type anything
+    await press({ key: "Meta", metaKey: true });
+    await press({ key: "c", metaKey: true });
+    await press({ key: "f", ctrlKey: true });
+    await press({ key: "ArrowDown" });
     await p.remoteChange({ description_html: "<p>theirs</p>" });
     await wait(SETTLED_MS);
     expect(p.editorText()).toBe("theirs");
     // now the user works in the editor again
-    await act(async () => document.activeElement!.dispatchEvent(new Event("keydown", { bubbles: true })));
+    await press({ key: "a" });
     await p.remoteChange({ description_html: "<p>theirs again</p>" });
     await wait(SETTLED_MS);
     expect(p.editorText()).toBe("theirs");

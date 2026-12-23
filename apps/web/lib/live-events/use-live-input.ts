@@ -15,6 +15,12 @@ import { unsavedInput } from "./unsaved-input";
 export const normalizeDescription = (html: string | undefined) =>
   html?.trim() === "" ? "<p></p>" : (html ?? "<p></p>");
 
+/** Not for a modifier, an arrow or a shortcut, which leave the text as it is. An input method reports "Process". */
+const isTypingKey = ({ key, ctrlKey, metaKey, altKey }: KeyboardEvent) =>
+  key.length === 1
+    ? !metaKey && (!ctrlKey || altKey) // AltGr is reported as Ctrl+Alt
+    : ["Enter", "Backspace", "Delete", "Dead", "Process", "Unidentified"].includes(key);
+
 /**
  * For DescriptionInput. The text is "unsaved" from the first change until a save of the latest text has succeeded.
  * Until then neither a live update nor the rollback of a failed save may replace it.
@@ -118,7 +124,10 @@ export const useLiveDescription = (params: {
       isAway.current = true;
       onLeave();
     };
-    const onKey = () => (isAway.current = false);
+    const onKey = (event: KeyboardEvent) => {
+      // autofill sends a keydown without a key
+      if (event.key && isTypingKey(event)) isAway.current = false;
+    };
     document.addEventListener("focusout", onLeave);
     document.addEventListener("keydown", onKey, true);
     document.addEventListener("visibilitychange", onAway);
