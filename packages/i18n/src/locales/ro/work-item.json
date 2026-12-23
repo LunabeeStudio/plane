@@ -64,6 +64,7 @@
         "issue_type": "Tipul activității",
         "sub_issue_count": "Număr de sub-activități",
         "attachment_count": "Număr de atașamente",
+        "blocked": "Blocat",
         "created_on": "Creată la",
         "sub_issue": "Sub-activitate",
         "work_item_count": "Număr de activități"

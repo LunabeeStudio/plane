@@ -53,6 +53,8 @@ ALL_IDS = "*"
 # Kinds of project metadata, published by publish_metadata_event: state, label, cycle and module definitions
 # (kinds of their own, so they do not mix with the "cycle"/"module" membership kinds) and estimates.
 METADATA_KINDS = frozenset({"state", "label", "cycle_definition", "module_definition", "estimate"})
+# Kinds whose changes can open or close a blocker, see _publish_blocked_items
+BLOCKER_KINDS = frozenset({"issue", "issue_relation"})
 
 _UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
@@ -114,8 +116,24 @@ def live_events_enabled():
     return os.environ.get("LIVE_EVENTS_ENABLED") == "1"
 
 
-def publish_work_item_event(project_id, issue_ids, kind, verb, actor_id, settle=False):
-    """Publish an ids-only event for a project. Never raises."""
+def _publish_blocked_items(blocker_ids, actor_id, settle):
+    """Tell viewers to refetch the work items that these ones block, in any project (see ``is_blocked``)."""
+    # imported here: this module is loaded by code the models depend on
+    from plane.utils.blocked_items import blocked_ids_by_project
+
+    try:
+        for project_id, ids in blocked_ids_by_project(blocker_ids).items():
+            publish_work_item_event(project_id, ids, "issue_relation", "updated", actor_id, settle, with_blocked=False)
+    except Exception as e:
+        logger.warning("live event for blocked work items failed: %s", type(e).__name__)
+
+
+def publish_work_item_event(project_id, issue_ids, kind, verb, actor_id, settle=False, with_blocked=True):
+    """Publish an ids-only event for a project. Never raises.
+
+    A work item or relation change is also published for the work items blocked by ``issue_ids``. Pass
+    ``with_blocked=False`` when the change cannot open or close a blocker.
+    """
     try:
         if not live_events_enabled():
             return False
@@ -137,6 +155,8 @@ def publish_work_item_event(project_id, issue_ids, kind, verb, actor_id, settle=
         }
         client = _publish_client()
         client.publish(CHANNEL_PREFIX + str(project_id), json.dumps(payload))
+        if with_blocked and issue_ids != ALL_IDS and kind in BLOCKER_KINDS:
+            _publish_blocked_items(issue_ids, actor_id, settle)
         return True
     except Exception as e:
         # Log the exception type only; connection errors can carry the Redis URL.

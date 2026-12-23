@@ -15,17 +15,25 @@ export type WorkItemPropertyIconChipProps = {
   label: string;
   onClick: (event: React.MouseEvent<HTMLElement>) => void;
   onFocus?: (event: React.FocusEvent<HTMLElement>) => void;
+  /** `danger` for a warning, e.g. that the work item is blocked. */
+  tint?: React.ComponentProps<typeof Icon>["tint"];
   /** Hides the tooltip, e.g. on touch devices. */
   tooltipDisabled?: boolean;
 };
 
 /** An icon-only chip that runs one action of a work item, the same height as the count chips. */
 export function WorkItemPropertyIconChip(props: WorkItemPropertyIconChipProps) {
-  const { icon, label, onClick, onFocus, tooltipDisabled = false } = props;
+  const { icon, label, onClick, onFocus, tint, tooltipDisabled = false } = props;
 
   return (
     <Tooltip label={label} disabled={tooltipDisabled}>
-      <IconPill size="sm" aria-label={label} icon={<Icon icon={icon} />} onClick={onClick} onFocus={onFocus} />
+      <IconPill
+        size="sm"
+        aria-label={label}
+        icon={<Icon icon={icon} tint={tint} />}
+        onClick={onClick}
+        onFocus={onFocus}
+      />
     </Tooltip>
   );
 }

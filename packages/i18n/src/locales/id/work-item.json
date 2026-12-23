@@ -64,6 +64,7 @@
         "issue_type": "Tipe item kerja",
         "sub_issue_count": "Jumlah sub-item kerja",
         "attachment_count": "Jumlah lampiran",
+        "blocked": "Diblokir",
         "created_on": "Dibuat pada",
         "sub_issue": "Sub-item kerja",
         "work_item_count": "Jumlah item kerja"

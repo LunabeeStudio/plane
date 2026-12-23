@@ -22,6 +22,7 @@ from plane.db.models import (
     ModuleIssue,
     IssueLabel,
 )
+from plane.utils.blocked_items import is_blocked_annotation
 from plane.lunabee.pull_requests import github_pr_url_subquery
 from typing import Optional, Dict, Tuple, Any, Union, List
 
@@ -81,7 +82,10 @@ def issue_queryset_grouper(
         "module_ids": Coalesce(issue_module_subquery, Value([], output_field=ArrayField(UUIDField()))),
     }
 
-    default_annotations: Dict[str, Any] = {"github_pr_url": github_pr_url_subquery()}
+    default_annotations: Dict[str, Any] = {
+        "is_blocked": is_blocked_annotation(),
+        "github_pr_url": github_pr_url_subquery(),
+    }
 
     for key, expression in annotations_map.items():
         if FIELD_MAPPER.get(key) in {group_by, sub_group_by}:
@@ -125,6 +129,7 @@ def issue_on_results(
         "updated_by",
         "attachment_count",
         "link_count",
+        "is_blocked",
         "github_pr_url",
         "is_draft",
         "archived_at",

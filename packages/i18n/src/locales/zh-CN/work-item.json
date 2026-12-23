@@ -64,6 +64,7 @@
         "issue_type": "工作项类型",
         "sub_issue_count": "子工作项数量",
         "attachment_count": "附件数量",
+        "blocked": "被阻止",
         "created_on": "创建于",
         "sub_issue": "子工作项",
         "work_item_count": "工作项数量"

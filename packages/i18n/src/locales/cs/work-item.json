@@ -64,6 +64,7 @@
         "issue_type": "Typ pracovní položky",
         "sub_issue_count": "Počet podřízených položek",
         "attachment_count": "Počet příloh",
+        "blocked": "Blokováno",
         "created_on": "Vytvořeno dne",
         "sub_issue": "Podřízená položka",
         "work_item_count": "Počet pracovních položek"

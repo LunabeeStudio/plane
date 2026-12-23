@@ -41,6 +41,7 @@ from plane.db.models import (
     IssueLabel,
     ModuleIssue,
 )
+from plane.utils.blocked_items import is_blocked_annotation
 from plane.lunabee.pull_requests import github_pr_url_subquery
 from plane.utils.issue_filters import issue_filters
 from plane.utils.order_queryset import VIEW_ORDER_BY_ALLOWLIST, order_issue_queryset, sanitize_order_by
@@ -228,6 +229,7 @@ class WorkspaceViewIssuesViewSet(BaseViewSet):
                 .annotate(count=Func(F("id"), function="Count"))
                 .values("count")
             )
+            .annotate(is_blocked=is_blocked_annotation())
             .prefetch_related(
                 Prefetch(
                     "issue_assignee",

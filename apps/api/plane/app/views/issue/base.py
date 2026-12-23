@@ -61,6 +61,7 @@ from plane.db.models import (
     WorkspaceMember,
     UserRecentVisit,
 )
+from plane.utils.blocked_items import is_blocked_annotation
 from plane.lunabee.pull_requests import github_pr_url_subquery
 from plane.utils.filters import ComplexFilterBackend, IssueFilterSet
 from plane.utils.global_paginator import paginate
@@ -202,6 +203,7 @@ class IssueListEndpoint(BaseAPIView):
                 "updated_by",
                 "attachment_count",
                 "link_count",
+                "is_blocked",
                 "github_pr_url",
                 "is_draft",
                 "archived_at",
@@ -468,6 +470,7 @@ class IssueViewSet(BaseViewSet):
                     "updated_by",
                     "attachment_count",
                     "link_count",
+                    "is_blocked",
                     "github_pr_url",
                     "is_draft",
                     "archived_at",
@@ -584,6 +587,7 @@ class IssueViewSet(BaseViewSet):
                 )
             )
             .prefetch_related(*visible_relation_prefetches(request.user, self.expand))
+            .annotate(is_blocked=is_blocked_annotation())
             .annotate(
                 is_subscribed=Exists(
                     IssueSubscriber.objects.filter(
@@ -1033,6 +1037,7 @@ class IssueDetailEndpoint(BaseAPIView):
                 .annotate(count=Func(F("id"), function="Count"))
                 .values("count")
             )
+            .annotate(is_blocked=is_blocked_annotation())
             .prefetch_related(
                 Prefetch(
                     "issue_assignee",
@@ -1316,6 +1321,7 @@ class IssueDetailIdentifierEndpoint(BaseAPIView):
                 )
             )
             .prefetch_related(*visible_relation_prefetches(request.user, self.expand))
+            .annotate(is_blocked=is_blocked_annotation())
             .annotate(
                 is_subscribed=Exists(
                     IssueSubscriber.objects.filter(

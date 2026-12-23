@@ -64,6 +64,7 @@
         "issue_type": "Typ des Arbeitselements",
         "sub_issue_count": "Anzahl untergeordneter Elemente",
         "attachment_count": "Anzahl Anhänge",
+        "blocked": "Blockiert",
         "created_on": "Erstellt am",
         "sub_issue": "Untergeordnetes Element",
         "work_item_count": "Anzahl Arbeitselemente"

@@ -156,6 +156,7 @@ export const ISSUE_DISPLAY_PROPERTIES_KEYS: (keyof IIssueDisplayProperties)[] = 
   "modules",
   "cycle",
   "issue_type",
+  "blocked",
 ];
 
 export const SUB_ISSUES_DISPLAY_PROPERTIES_KEYS: (keyof IIssueDisplayProperties)[] = [
@@ -193,6 +194,7 @@ export const ISSUE_DISPLAY_PROPERTIES: {
     titleTranslationKey: "common.priority",
   },
   { key: "state", titleTranslationKey: "common.state" },
+  { key: "blocked", titleTranslationKey: "issue.display.properties.blocked" },
   {
     key: "sub_issue_count",
     titleTranslationKey: "issue.display.properties.sub_issue_count",
@@ -225,16 +227,18 @@ export const SPREADSHEET_PROPERTY_LIST: (keyof IIssueDisplayProperties)[] = [
   "link",
   "attachment_count",
   "sub_issue_count",
+  "blocked",
 ];
 
 export const SPREADSHEET_PROPERTY_DETAILS: {
   [key in keyof IIssueDisplayProperties]: {
     i18n_title: string;
-    ascendingOrderKey: TIssueOrderByOptions;
-    ascendingOrderTitle: string;
-    descendingOrderKey: TIssueOrderByOptions;
-    descendingOrderTitle: string;
     icon: string;
+    /** the sort menu of the column header; without it the column cannot be sorted */
+    ascendingOrderKey?: TIssueOrderByOptions;
+    ascendingOrderTitle?: string;
+    descendingOrderKey?: TIssueOrderByOptions;
+    descendingOrderTitle?: string;
   };
 } = {
   assignee: {
@@ -348,6 +352,10 @@ export const SPREADSHEET_PROPERTY_DETAILS: {
     descendingOrderKey: "sub_issues_count",
     descendingOrderTitle: "Least",
     icon: "LayersIcon",
+  },
+  blocked: {
+    i18n_title: "issue.display.properties.blocked",
+    icon: "BlockedIcon",
   },
 };
 

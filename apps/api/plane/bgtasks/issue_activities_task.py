@@ -1577,6 +1577,19 @@ LIVE_EVENT_SETTLE_TYPES = {
 }
 
 
+# requested_data keys of an update that can open or close the work item: the web app, the external API, archiving
+# and the automation that closes work items
+BLOCKER_UPDATE_KEYS = {"state_id", "state", "archived_at", "closed_to"}
+
+
+def _may_change_blocker(type, requested_data):
+    """Whether the work items this one blocks may have to be refreshed."""
+    if type != "issue.activity.updated":
+        return True
+    data = json.loads(requested_data) if isinstance(requested_data, str) else requested_data
+    return bool(BLOCKER_UPDATE_KEYS & set(data or {}))
+
+
 def _publish_live_event(type, requested_data, current_instance, issue_id, actor_id, project_id, issue_activities):
     """Publish an ids-only live event for an activity type. Never raises."""
     try:
@@ -1591,6 +1604,7 @@ def _publish_live_event(type, requested_data, current_instance, issue_id, actor_
             verb,
             actor_id,
             settle=type in LIVE_EVENT_SETTLE_TYPES,
+            with_blocked=_may_change_blocker(type, requested_data),
         )
     except Exception as e:
         logger.warning("live event publish skipped: %s", e.__class__.__name__)

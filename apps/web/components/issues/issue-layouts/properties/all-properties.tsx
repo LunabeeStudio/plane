@@ -25,7 +25,7 @@ import {
 // i18n
 import { useTranslation } from "@plane/i18n";
 import { Icon } from "@makeplane/propel/components/icon";
-import { LabelPropertyIcon, PriorityIcon, StateGroupIcon } from "@plane/blocks/icons";
+import { LabelPropertyIcon, NoEntryIcon, PriorityIcon, StateGroupIcon } from "@plane/blocks/icons";
 import type { DateRangeValue } from "@plane/blocks/property-select";
 import { DateRangeSelect, DateSelect } from "@plane/blocks/property-select";
 import type { WorkItemPropertyEntry } from "@plane/blocks/work-item-properties";
@@ -540,6 +540,33 @@ export const IssueProperties = observer(function IssueProperties(props: IIssuePr
   }
 
   // extra render properties
+  // blocked by a work item that is not completed or cancelled
+  if (isShown("blocked") && issue.is_blocked) {
+    entries.push({
+      key: "blocked",
+      hidePriority: getWorkItemPropertyHidePriority("blocked"),
+      chip: (
+        <WorkItemPropertyIconChip
+          icon={NoEntryIcon}
+          tint="danger"
+          label={t("issue.display.properties.blocked")}
+          tooltipDisabled={isMobile}
+          onFocus={handleEventPropagation}
+          onClick={(e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            router.push(workItemLink);
+          }}
+        />
+      ),
+      menuRow: {
+        icon: <Icon icon={NoEntryIcon} />,
+        label: t("issue.display.properties.blocked"),
+        onSelect: () => router.push(workItemLink),
+      },
+    });
+  }
+
   // sub-issues
   if (!isEpic && isShown("sub_issue_count") && !!subIssueCount) {
     entries.push({

@@ -30,7 +30,7 @@ import { Avatar } from "@makeplane/propel/components/avatar";
 import { EIconSize, ISSUE_PRIORITIES, STATE_GROUPS } from "@plane/constants";
 import { Logo } from "@plane/blocks/emoji-icon-picker";
 import type { ISvgIcons } from "@plane/blocks/icons";
-import { CycleGroupIcon, PriorityIcon, StateGroupIcon } from "@plane/blocks/icons";
+import { CycleGroupIcon, NoEntryIcon, PriorityIcon, StateGroupIcon } from "@plane/blocks/icons";
 import type {
   GroupByColumnTypes,
   IGroupByColumn,
@@ -60,6 +60,7 @@ import { ISSUE_GROUP_BY_OPTIONS } from "@plane/constants";
 import {
   SpreadsheetAssigneeColumn,
   SpreadsheetAttachmentColumn,
+  SpreadsheetBlockedColumn,
   SpreadsheetCreatedOnColumn,
   SpreadsheetDueDateColumn,
   SpreadsheetEstimateColumn,
@@ -692,6 +693,7 @@ export function getApproximateCardHeight(displayProperties: IIssueDisplayPropert
     "sub_issue_count",
     "link",
     "attachment_count",
+    "blocked",
     "created_on",
     "updated_on",
   ];
@@ -860,6 +862,7 @@ export const SpreadSheetPropertyIconMap: Record<string, FC<ISvgIcons>> = {
   Link2: LinkOutline,
   Paperclip: AttachOutline,
   LayersIcon: WorkItemsOutline,
+  BlockedIcon: NoEntryIcon,
 };
 
 export const SPREADSHEET_COLUMNS: { [key in keyof IIssueDisplayProperties]: TSpreadsheetColumn } = {
@@ -877,6 +880,7 @@ export const SPREADSHEET_COLUMNS: { [key in keyof IIssueDisplayProperties]: TSpr
   sub_issue_count: SpreadsheetSubIssueColumn,
   updated_on: SpreadsheetUpdatedOnColumn,
   attachment_count: SpreadsheetAttachmentColumn,
+  blocked: SpreadsheetBlockedColumn,
 };
 
 export const useGroupByOptions = (

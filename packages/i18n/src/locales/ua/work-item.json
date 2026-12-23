@@ -64,6 +64,7 @@
         "issue_type": "Тип робочої одиниці",
         "sub_issue_count": "Кількість похідних",
         "attachment_count": "Кількість вкладень",
+        "blocked": "Заблоковано",
         "created_on": "Створено",
         "sub_issue": "Похідна одиниця",
         "work_item_count": "Кількість робочих одиниць"

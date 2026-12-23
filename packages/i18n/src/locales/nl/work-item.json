@@ -64,6 +64,7 @@
         "issue_type": "Type werkitem",
         "sub_issue_count": "Aantal subwerkitems",
         "attachment_count": "Aantal bijlagen",
+        "blocked": "Geblokkeerd",
         "created_on": "Aangemaakt op",
         "sub_issue": "Subwerkitem",
         "work_item_count": "Aantal werkitems"

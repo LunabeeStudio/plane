@@ -36,6 +36,7 @@ from plane.bgtasks.issue_activities_task import issue_activity
 from plane.utils.timezone_converter import user_timezone_converter
 from collections import defaultdict
 from plane.utils.host import base_host
+from plane.utils.blocked_items import is_blocked_annotation
 from plane.utils.order_queryset import order_issue_queryset
 
 
@@ -149,7 +150,7 @@ class SubIssuesEndpoint(BaseAPIView):
                     Value([], output_field=ArrayField(UUIDField())),
                 ),
             )
-            .annotate(state_group=F("state__group"))
+            .annotate(state_group=F("state__group"), is_blocked=is_blocked_annotation())
         )
 
         # Restrict guests without full feature access to sub-issues they created,
@@ -196,6 +197,7 @@ class SubIssuesEndpoint(BaseAPIView):
                 "updated_by",
                 "attachment_count",
                 "link_count",
+                "is_blocked",
                 "is_draft",
                 "archived_at",
                 "state_group",
