@@ -10,8 +10,9 @@
 #   --dry-run        print the docker commands without running them
 #
 # Version: .lunabee/version holds X.Y.Z-W, upstream's release X.Y.Z (the newest one merged here) and W, Lunabee's
-# revision of it, bumped for every build with changes. Every image is tagged vX.Y.Z-W, plane-backend reports it as the
-# instance version (APP_VERSION). A version is pushed once: publishing another commit under it is refused.
+# revision number, bumped for every build with changes and never reset, not even for a new X.Y.Z. Every image is tagged
+# vX.Y.Z-W, plane-backend reports it as the instance version (APP_VERSION). A version is pushed once: publishing another
+# commit under it is refused.
 #
 # Credentials: GHCR_USER and GHCR_TOKEN (a token with write:packages), from the environment or from
 # .lunabee/ghcr.env (gitignored). Without them, the script relies on an existing `docker login ghcr.io`.
@@ -88,7 +89,7 @@ version=$(tr -d '[:space:]' <.lunabee/version)
 upstream_release=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude 'v*-*' 2>/dev/null) ||
   die "no upstream release tag in this history: git fetch upstream --tags"
 [ "${version%-*}" = "${upstream_release#v}" ] ||
-  die ".lunabee/version is $version, but the newest upstream release merged here is $upstream_release: set ${upstream_release#v}-1"
+  die ".lunabee/version is $version, but the newest upstream release merged here is $upstream_release: set ${upstream_release#v}-$((${version##*-} + 1)), or, if ${version%-*} was merged here, its PR was squashed (see the upstream-sync skill)"
 version_tag="v$version"
 
 if [ -z "${GHCR_TOKEN:-}" ] && [ -f .lunabee/ghcr.env ]; then

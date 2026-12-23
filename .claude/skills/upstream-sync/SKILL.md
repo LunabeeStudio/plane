@@ -69,8 +69,8 @@ repo that holds it. This skill exists only on `lunabee` and branches made from i
 
 ## Rules
 
-- A sync that merges a new upstream release `X.Y.Z` sets `.lunabee/version` to `X.Y.Z-1` in the same PR
-  (publish-images refuses another `X.Y.Z`).
+- A sync that merges a new upstream release `X.Y.Z` sets `.lunabee/version` to `X.Y.Z-W` in the same PR
+  (publish-images refuses another `X.Y.Z`). `W` is not reset: it is the previous `W` + 1, e.g. `1.5.3-4` then `1.6.0-5`.
 - Do not merge the PR. The user reviews it.
 - The PR must be merged with "Create a merge commit". A squash or rebase drops upstream's commits from the history:
   publish-images then refuses the version, and the next sync conflicts again. Tell the user in the report.
