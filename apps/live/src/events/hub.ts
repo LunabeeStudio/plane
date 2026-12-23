@@ -34,6 +34,9 @@ export const CLOSE_UNAVAILABLE = 1013;
 export const CLOSE_REVALIDATION = CLOSE_UNAVAILABLE;
 
 const OPEN = 1;
+// ws waits 30 s for the peer to answer a close, longer than the server's shutdown deadline.
+const CLOSE_GRACE_MS = 5000;
+const QUIT_TIMEOUT_MS = 2000;
 
 /** The subset of a ws WebSocket the hub uses. */
 export interface SocketLike {
@@ -203,6 +206,20 @@ export const limitPayload = (ws: unknown, bytes: number): boolean => {
   return true;
 };
 
+/** Close a socket, and destroy it when the peer does not complete the close in time. */
+export const closeSocket = (ws: SocketLike, code: number, reason: string): void => {
+  try {
+    // a refused socket has no other error listener, and a bad frame from its peer would be an uncaught exception
+    ws.on("error", () => {});
+    const timer = setTimeout(() => ws.terminate(), CLOSE_GRACE_MS);
+    timer.unref?.();
+    ws.on("close", () => clearTimeout(timer));
+    ws.close(code, reason);
+  } catch {
+    // ignore: connection already gone
+  }
+};
+
 export class EventsHub {
   private readonly config: EventsConfig;
   private readonly auth: EventsAuthApi;
@@ -232,6 +249,7 @@ export class EventsHub {
   private lastAuthFailWarn = 0;
   private subscriber: SubscriberLike | null = null;
   private seenReady = false;
+  private subscribeFailed = false;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private readonly random: () => number;
   private stopped = false;
@@ -317,7 +335,7 @@ export class EventsHub {
 
   /** Start the Redis subscriber and timers. A no-op when the flag is off. */
   async start(): Promise<void> {
-    if (!this.config.enabled) return;
+    if (!this.config.enabled || this.stopped) return;
     const sub = this.createSubscriber();
     if (!sub) {
       logger.warn("LIVE_EVENTS: no Redis connection available, events hub is idle");
@@ -326,6 +344,15 @@ export class EventsHub {
     this.subscriber = sub;
     sub.on("pmessage", (_pattern: string, channel: string, raw: string) => this.onRedisMessage(channel, raw));
     sub.on("ready", () => {
+      // ioredis restores a subscription after a reconnect only if it succeeded once
+      if (this.subscribeFailed && !this.stopped) {
+        this.seenReady = true;
+        this.subscribe(sub).then(
+          () => this.broadcast({ type: "resync" }),
+          (error) => logger.error("LIVE_EVENTS: subscribe failed", error?.message)
+        );
+        return;
+      }
       if (this.seenReady) this.broadcast({ type: "resync" });
       this.seenReady = true;
     });
@@ -334,7 +361,17 @@ export class EventsHub {
     });
     this.pingTimer = setInterval(() => this.heartbeat(), this.config.pingIntervalMs);
     this.pingTimer.unref?.();
-    await sub.psubscribe(EVENTS_CHANNEL_PATTERN);
+    await this.subscribe(sub);
+  }
+
+  private async subscribe(sub: SubscriberLike): Promise<void> {
+    try {
+      await sub.psubscribe(EVENTS_CHANNEL_PATTERN);
+      this.subscribeFailed = false;
+    } catch (error) {
+      this.subscribeFailed = true;
+      throw error;
+    }
   }
 
   async stop(): Promise<void> {
@@ -348,10 +385,19 @@ export class EventsHub {
     this.rolesCache.clear();
     this.userSubscribeRate.clear();
     for (const client of this.clients) this.close(client, 1001, "shutdown");
+    // Redis may never answer: the caller must not wait for it until its own deadline
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await this.subscriber?.quit();
+      await Promise.race([
+        this.subscriber?.quit(),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, QUIT_TIMEOUT_MS);
+        }),
+      ]);
     } catch {
       // ignore: connection already gone
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -363,11 +409,7 @@ export class EventsHub {
   ): void {
     const reject = (code: number, reason: string, counter: RejectCounter = "rejectedOther") => {
       this.counters[counter]++;
-      try {
-        ws.close(code, reason);
-      } catch {
-        // ignore
-      }
+      closeSocket(ws, code, reason);
     };
     if (!this.config.enabled) return reject(CLOSE_DISABLED, "live events disabled");
     if (!limitPayload(ws, this.config.maxMessageBytes) && !this.warnedPayloadCap) {
@@ -476,7 +518,9 @@ export class EventsHub {
         if ((error as { statusCode?: number } | null)?.statusCode === 401) this.rememberFailedCookie(cookie);
         this.counters.rejectedAuthFail++;
         this.noteAuthFailure();
-        this.close(client, CLOSE_AUTH, "unauthenticated");
+        // the web client stops retrying on CLOSE_AUTH, so an API outage must not be reported as a dead session
+        if (isSessionGone(error)) this.close(client, CLOSE_AUTH, "unauthenticated");
+        else this.close(client, CLOSE_UNAVAILABLE, "authentication unavailable");
         return false;
       });
 
@@ -553,7 +597,7 @@ export class EventsHub {
 
     let roles: Record<string, number>;
     try {
-      roles = await this.projectRoles(client, message.workspace_slug);
+      roles = await this.projectRoles(client, message.workspace_slug, requested);
     } catch (error) {
       const failure = classifyRolesError(error);
       if (failure === "session") return this.close(client, CLOSE_AUTH, "session ended");
@@ -600,9 +644,10 @@ export class EventsHub {
    * Project roles of the client's user in a workspace. A successful answer is cached per user and
    * workspace for rolesCacheMs, and concurrent lookups for the same key share one upstream call. A
    * caller that joined another socket's call and saw it fail asks again with its own cookie, so one
-   * dead session cannot close a sibling socket. Failures are never cached.
+   * dead session cannot close a sibling socket. Failures are never cached. A cached answer that would
+   * deny one of the `requested` projects is not used: the project may have been created or joined since.
    */
-  private async projectRoles(client: Client, slug: string): Promise<Record<string, number>> {
+  private async projectRoles(client: Client, slug: string, requested: string[] = []): Promise<Record<string, number>> {
     if (!client.userId || this.config.rolesCacheMs <= 0) {
       this.counters.rolesUpstream++;
       return this.auth.projectRoles(client.cookie, slug);
@@ -610,7 +655,7 @@ export class EventsHub {
     const key = `${client.userId}\n${slug}`;
     const now = Date.now();
     const entry = this.rolesCache.get(key);
-    if (entry?.roles && entry.expires > now) {
+    if (entry?.roles && entry.expires > now && partitionProjects(requested, entry.roles).denied.length === 0) {
       this.counters.rolesCached++;
       return entry.roles;
     }
@@ -728,11 +773,7 @@ export class EventsHub {
 
   private close(client: Client, code: number, reason: string) {
     this.release(client);
-    try {
-      client.ws.close(code, reason);
-    } catch {
-      // ignore
-    }
+    closeSocket(client.ws, code, reason);
   }
 
   private send(client: Client, frame: unknown): boolean {

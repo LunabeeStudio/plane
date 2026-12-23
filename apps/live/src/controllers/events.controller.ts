@@ -13,7 +13,8 @@ import { logger } from "@plane/logger";
 import { DefaultEventsAuth } from "@/events/auth";
 import { parseEventsConfig } from "@/events/config";
 import type { SocketLike } from "@/events/hub";
-import { EventsHub } from "@/events/hub";
+import { closeSocket, EventsHub } from "@/events/hub";
+import { registerEventsHub } from "@/events/shutdown";
 import { registerStatsSource } from "@/events/stats";
 // redis
 import { redisManager } from "@/redis";
@@ -35,6 +36,7 @@ export class EventsController {
       });
       hub.start().catch((error) => logger.error("EVENTS_CONTROLLER: hub failed to start", error?.message));
       this.hub = hub;
+      registerEventsHub(hub);
       registerStatsSource(() => hub.stats());
     } catch (error) {
       logger.error("EVENTS_CONTROLLER: hub setup failed", error instanceof Error ? error.message : "unknown");
@@ -45,7 +47,7 @@ export class EventsController {
   handleConnection(ws: WebSocket, req: Request) {
     if (!this.hub) {
       // flag off (or hub setup failed): close 4404, nothing else runs
-      ws.close(4404, "live events disabled");
+      closeSocket(ws as unknown as SocketLike, 4404, "live events disabled");
       return;
     }
     this.hub.handleConnection(ws as unknown as SocketLike, req);
