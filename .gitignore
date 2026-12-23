@@ -120,3 +120,7 @@ packages/i18n/src/types/keys.generated.ts
 
 # Lunabee: local GHCR credentials for the publish-images skill
 .lunabee/ghcr.env
+
+# Lunabee: run reports stay local
+.lunabee/agents/reports/*
+!.lunabee/agents/reports/.gitkeep
