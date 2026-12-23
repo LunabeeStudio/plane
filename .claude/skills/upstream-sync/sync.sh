@@ -51,6 +51,8 @@ open_pr() { # branch, notes file (optional)
   {
     echo "Merges upstream \`$BASE\` (\`$sha\`) into \`$TARGET\`."
     echo
+    echo "**Merge with \"Create a merge commit\", not squash or rebase**: publish-images and the next sync need upstream's commits in the history."
+    echo
     echo "Upstream commits brought in (first parent):"
     echo
     commit_list "origin/$TARGET" "origin/$BASE"
