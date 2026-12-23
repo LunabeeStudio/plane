@@ -63,6 +63,7 @@
         "issue_type": "İş Öğesi Türü",
         "sub_issue_count": "Alt iş öğesi sayısı",
         "attachment_count": "Ek sayısı",
+        "blocked": "Engellendi",
         "created_on": "Oluşturulma tarihi",
         "sub_issue": "Alt iş öğesi",
         "work_item_count": "İş öğesi sayısı"

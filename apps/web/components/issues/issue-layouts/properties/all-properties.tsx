@@ -13,6 +13,7 @@ import { useParams } from "next/navigation";
 import {
   AssigneeOutline,
   AttachOutline,
+  BlockingOutline,
   CyclesOutline,
   DueDateOutline,
   EstimateOutline,
@@ -33,6 +34,7 @@ import {
   PropertiesOverflowRow,
   WorkItemPropertiesList,
   WorkItemPropertyCountChip,
+  WorkItemPropertyIconChip,
 } from "@plane/blocks/work-item-properties";
 import { ISSUE_PRIORITIES } from "@plane/constants";
 import type { TIssue, IIssueDisplayProperties, TIssuePriorities } from "@plane/types";
@@ -538,6 +540,32 @@ export const IssueProperties = observer(function IssueProperties(props: IIssuePr
   }
 
   // extra render properties
+  // blocked by a work item that is not completed or cancelled
+  if (isShown("blocked") && issue.is_blocked) {
+    entries.push({
+      key: "blocked",
+      hidePriority: getWorkItemPropertyHidePriority("blocked"),
+      chip: (
+        <WorkItemPropertyIconChip
+          icon={BlockingOutline}
+          label={t("issue.display.properties.blocked")}
+          tooltipDisabled={isMobile}
+          onFocus={handleEventPropagation}
+          onClick={(e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            router.push(workItemLink);
+          }}
+        />
+      ),
+      menuRow: {
+        icon: <Icon icon={BlockingOutline} />,
+        label: t("issue.display.properties.blocked"),
+        onSelect: () => router.push(workItemLink),
+      },
+    });
+  }
+
   // sub-issues
   if (!isEpic && isShown("sub_issue_count") && !!subIssueCount) {
     entries.push({

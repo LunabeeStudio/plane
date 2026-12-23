@@ -167,6 +167,7 @@ export class IssueStore implements IIssueStore {
       sub_issues_count: issue?.sub_issues_count,
       attachment_count: issue?.attachment_count,
       link_count: issue?.link_count,
+      is_blocked: issue?.is_blocked,
       project_id: issue?.project_id,
       parent_id: issue?.parent_id,
       cycle_id: issue?.cycle_id,

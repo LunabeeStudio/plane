@@ -57,6 +57,8 @@ export type TBaseIssue = {
   sub_issues_count: number;
   attachment_count: number;
   link_count: number;
+  /** blocked by a work item that is not completed or cancelled; missing where the API does not compute it */
+  is_blocked?: boolean;
 
   project_id: string | null;
   parent_id: string | null;

@@ -63,6 +63,7 @@
         "issue_type": "Loại mục công việc",
         "sub_issue_count": "Số lượng mục công việc con",
         "attachment_count": "Số lượng tệp đính kèm",
+        "blocked": "Bị chặn",
         "created_on": "Được tạo vào",
         "sub_issue": "Mục công việc con",
         "work_item_count": "Số lượng mục công việc"

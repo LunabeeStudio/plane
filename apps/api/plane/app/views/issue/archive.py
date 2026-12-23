@@ -43,6 +43,7 @@ from plane.utils.paginator import GroupedOffsetPaginator, SubGroupedOffsetPagina
 from plane.app.permissions import allow_permission, ROLE, visible_relation_prefetches
 from plane.utils.error_codes import ERROR_CODES
 from plane.utils.host import base_host
+from plane.utils.blocked_items import is_blocked_annotation
 from plane.utils.live_events import publish_work_item_event
 
 # Module imports
@@ -236,6 +237,7 @@ class IssueArchiveViewSet(BaseViewSet):
                 )
             )
             .prefetch_related(*visible_relation_prefetches(request.user, self.expand))
+            .annotate(is_blocked=is_blocked_annotation())
             .annotate(
                 is_subscribed=Exists(
                     IssueSubscriber.objects.filter(

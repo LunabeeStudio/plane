@@ -63,6 +63,7 @@
         "issue_type": "Typ elementu pracy",
         "sub_issue_count": "Liczba elementów podrzędnych",
         "attachment_count": "Liczba załączników",
+        "blocked": "Zablokowany",
         "created_on": "Utworzono dnia",
         "sub_issue": "Element podrzędny",
         "work_item_count": "Liczba elementów pracy"

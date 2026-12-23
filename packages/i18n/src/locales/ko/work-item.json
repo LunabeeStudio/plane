@@ -63,6 +63,7 @@
         "issue_type": "작업 항목 유형",
         "sub_issue_count": "하위 작업 항목 수",
         "attachment_count": "첨부 파일 수",
+        "blocked": "차단됨",
         "created_on": "생성일",
         "sub_issue": "하위 작업 항목",
         "work_item_count": "작업 항목 수"

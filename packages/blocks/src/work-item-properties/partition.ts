@@ -11,6 +11,7 @@
 export const WORK_ITEM_PROPERTY_HIDE_ORDER = [
   "state",
   "priority",
+  "blocked",
   "assignee",
   "labels",
   "date_range",

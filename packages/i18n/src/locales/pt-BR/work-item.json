@@ -63,6 +63,7 @@
         "issue_type": "Tipo de Item de Trabalho",
         "sub_issue_count": "Contagem de sub-itens de trabalho",
         "attachment_count": "Contagem de anexos",
+        "blocked": "Bloqueado",
         "created_on": "Criado em",
         "sub_issue": "Sub-item de trabalho",
         "work_item_count": "Contagem de itens de trabalho"

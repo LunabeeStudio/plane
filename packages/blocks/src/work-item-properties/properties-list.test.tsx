@@ -8,6 +8,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { WorkItemPropertyCountChip } from "./count-chip";
+import { WorkItemPropertyIconChip } from "./icon-chip";
 import { WorkItemPropertiesList } from "./properties-list";
 
 describe("WorkItemPropertiesList", () => {
@@ -51,6 +52,17 @@ describe("WorkItemPropertyCountChip", () => {
     const onClick = vi.fn();
     render(<WorkItemPropertyCountChip icon={<svg />} count={2} label="Links" onClick={onClick} />);
     const chip = screen.getByRole("button", { name: "Links: 2" });
+    await userEvent.click(chip);
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("WorkItemPropertyIconChip", () => {
+  it("is a button named by its label, without visible text", async () => {
+    const onClick = vi.fn();
+    render(<WorkItemPropertyIconChip icon={<svg />} label="Blocked" onClick={onClick} />);
+    const chip = screen.getByRole("button", { name: "Blocked" });
+    expect(chip.textContent).toBe("");
     await userEvent.click(chip);
     expect(onClick).toHaveBeenCalledTimes(1);
   });

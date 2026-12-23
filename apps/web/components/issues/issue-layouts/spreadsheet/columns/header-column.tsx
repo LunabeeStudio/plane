@@ -54,8 +54,18 @@ export function HeaderColumn(props: Props) {
 
   if (!propertyDetails) return null;
 
-  const ascendingMenuItemKey = `${propertyDetails.ascendingOrderKey}_${property}`;
-  const descendingMenuItemKey = `${propertyDetails.descendingOrderKey}_${property}`;
+  const { ascendingOrderKey, descendingOrderKey } = propertyDetails;
+  // a column that cannot be sorted has a plain header
+  if (!ascendingOrderKey || !descendingOrderKey)
+    return (
+      <Row className="flex w-full items-center gap-1.5 py-2 text-body-xs-regular text-secondary">
+        <SpreadSheetPropertyIcon iconKey={propertyDetails.icon} className="h-4 w-4 text-placeholder" />
+        {t(propertyDetails.i18n_title)}
+      </Row>
+    );
+
+  const ascendingMenuItemKey = `${ascendingOrderKey}_${property}`;
+  const descendingMenuItemKey = `${descendingOrderKey}_${property}`;
 
   return (
     <Menu
@@ -76,7 +86,7 @@ export function HeaderColumn(props: Props) {
               <div className="ml-3 flex items-center">
                 {activeSortingProperty === property && (
                   <div className="flex h-3.5 w-3.5 items-center justify-center rounded-full">
-                    {propertyDetails.ascendingOrderKey === displayFilters.order_by ? (
+                    {ascendingOrderKey === displayFilters.order_by ? (
                       <SortDescendingOutline className="h-3 w-3" />
                     ) : (
                       <SortAscendingOutline className="h-3 w-3" />
@@ -94,13 +104,13 @@ export function HeaderColumn(props: Props) {
           icon={<Icon icon={SortDescendingOutline} />}
           label={`${propertyDetails.ascendingOrderTitle} → ${propertyDetails.descendingOrderTitle}`}
           selected={selectedMenuItem === ascendingMenuItemKey}
-          onClick={() => handleOrderBy(propertyDetails.ascendingOrderKey, property)}
+          onClick={() => handleOrderBy(ascendingOrderKey, property)}
         />
         <MenuItem
           icon={<Icon icon={SortAscendingOutline} />}
           label={`${propertyDetails.descendingOrderTitle} → ${propertyDetails.ascendingOrderTitle}`}
           selected={selectedMenuItem === descendingMenuItemKey}
-          onClick={() => handleOrderBy(propertyDetails.descendingOrderKey, property)}
+          onClick={() => handleOrderBy(descendingOrderKey, property)}
         />
         {selectedMenuItem &&
           selectedMenuItem !== "" &&

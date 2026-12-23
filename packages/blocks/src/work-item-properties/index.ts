@@ -17,6 +17,8 @@ export type {
 } from "./partition";
 export { WorkItemPropertyCountChip } from "./count-chip";
 export type { WorkItemPropertyCountChipProps } from "./count-chip";
+export { WorkItemPropertyIconChip } from "./icon-chip";
+export type { WorkItemPropertyIconChipProps } from "./icon-chip";
 export { PropertiesOverflowMenu } from "./properties-overflow-menu";
 export type { PropertiesOverflowMenuProps } from "./properties-overflow-menu";
 export { WorkItemPropertiesList } from "./properties-list";
