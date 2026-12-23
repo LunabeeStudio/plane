@@ -26,14 +26,15 @@ URL, which also links the GHCR package to the repo), `org.opencontainers.image.r
 ## Version
 
 `.lunabee/version` holds `X.Y.Z-W`: `X.Y.Z` is upstream's release the build is made from (the newest upstream release
-tag merged into the branch), `W` is Lunabee's revision of it, from 1. `plane-backend` gets it as `APP_VERSION`
-(build arg of `apps/api/Dockerfile.api`), so the instance reports `X.Y.Z-W`: the admin page shows it, and deploy
-tooling orders builds by it (`1.5.2` < `1.5.2-1` < `1.5.2-2` < `1.5.3-rc1`).
+tag merged into the branch), `W` is Lunabee's revision number, which only goes up, across upstream releases too.
+`plane-backend` gets it as `APP_VERSION` (build arg of `apps/api/Dockerfile.api`), so the instance reports `X.Y.Z-W`:
+the admin page shows it, and deploy tooling orders builds by it (`1.5.2` < `1.5.2-1` < `1.5.2-2` < `1.5.3-rc1`).
 
 - Bump `W` in the change it versions (the PR that changes Plane), never reuse one: the script refuses a version
   already published from another commit (a retry of the same commit is allowed).
-- After merging a new upstream release, set `X.Y.Z-1`: the script refuses an `X.Y.Z` that is not the newest upstream
-  release merged.
+- After merging a new upstream release, set the new `X.Y.Z` and bump `W` as for any change, without resetting it (e.g.
+  `1.5.3-4` then `1.6.0-5`): the script refuses an `X.Y.Z` that is not the newest upstream release merged. `1.5.3-1` is
+  the one reset, from before this rule.
 
 ## Prerequisites
 
